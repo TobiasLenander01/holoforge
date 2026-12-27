@@ -71,7 +71,10 @@ sealed partial class NewMaps
 
     public void Finish(string output)
     {
-        var p = this; p.Announce(); Game.Progress(82, "Adding the map to the menus"); p.Menus(); Game.Progress(84, "Checking the rules of the game"); foreach (var m in p.made) Check(m); p.CheckMenus();
+        var p = this;
+        // In multi-planet mods, any shared texture kept in a donor bundle must also load with earlier planets sharing that donor bundle.
+        foreach (var e in p.keep) foreach (var part in p.made.SelectMany(m => m.Parts)) if (e.IsInBundle(part.HomeId) && !e.IsInBundle(part.Id)) e.AddToBundle(part.Id);
+        p.Announce(); Game.Progress(82, "Adding the map to the menus"); p.Menus(); Game.Progress(84, "Checking the rules of the game"); foreach (var m in p.made) Check(m); p.CheckMenus();
         Game.Progress(88, "Writing the mod"); string temp = output + ".tmp"; Directory.CreateDirectory(Path.GetDirectoryName(output));
         try
         {

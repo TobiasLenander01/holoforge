@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createEditorServer } from './server.mjs';
-import { bareMaps, groundOf } from './shared/grounds.js';
+import { GROUNDS, bareMaps, groundById } from './shared/grounds.js';
 
 const HELP = `Holoforge from the command line
 
@@ -11,7 +11,7 @@ const HELP = `Holoforge from the command line
   node holoforge.mjs projects                            your projects
   node holoforge.mjs new <map> [title]                   starts a project, reads the map from the game when needed
   node holoforge.mjs new <map> [name] --planet           the same, as a planet of its own that replaces nothing
-  node holoforge.mjs new empty [name] ['<json>']         a planet from scratch: {"ground":"snow","kind":"dunes","height":8,"size":75,"seed":5}; ground: desert, snow or grass
+  node holoforge.mjs new empty [name] ['<json>']         a planet from scratch: {"ground":"grass","kind":"dunes","height":8,"size":75,"seed":5,"modes":["Blast","Mode9"]}; ground: snow, sand (desert) or grass
   node holoforge.mjs describe <project>                  the map, its settings and what is changed
   node holoforge.mjs run <project> <file.json | ->       carries out a list of commands (- reads them from the input)
   node holoforge.mjs run <project> '<json>' [--dry]      the same, written directly; --dry saves nothing
@@ -37,7 +37,13 @@ async function main() {
   const wait = async () => { let last = ''; for (;;) { const j = await call('/job'); if (j.text !== last && j.state === 'running') console.error(`${j.percent}% ${last = j.text}`); if (j.state === 'done') return j.result; if (j.state !== 'running') stop(j.error ?? 'The task was lost.'); await new Promise((r) => setTimeout(r, 400)); } };
   const name = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, ''), mapOf = async (s) => { const { maps } = await call('/maps'), hits = maps.filter((m) => m.id === s || name(m.level) === name(s) || name(m.name) === name(s)); return hits[0] ?? stop(`No map "${s}". Use "maps" to list them.`); };
   const projectOf = async (s) => { const { projects } = await call('/projects'); return projects.find((p) => p.id === s) ?? projects.find((p) => name(p.title) === name(s)) ?? stop(`No project "${s}". Use "projects" to list them.`); };
-  const emptyLand = (maps, ground) => { const all = bareMaps(maps).filter((m) => m.empty); if (!all.length) stop('There is no empty land to start from yet.'); const m = ground === undefined ? all[0] : all.find((x) => groundOf(x).name.toLowerCase() === String(ground).toLowerCase()); return (m ?? stop(`"ground" is one of: ${all.map((x) => groundOf(x).name.toLowerCase()).join(', ')}.`)).empty; };
+  const emptyLand = (maps, ground) => {
+    const all = bareMaps(maps, true).filter((m) => m.empty); if (!all.length) stop('There is no empty land to start from yet.');
+    if (ground === undefined) return all[0].empty;
+    const g = groundById(ground);
+    const hit = (g && all.find((m) => m.name === g.map)) ?? all.find((m) => name(m.name) === name(ground));
+    return hit ? hit.empty : stop(`"ground" is one of: ${GROUNDS.map((x) => x.id).join(', ')}.`);
+  };
   const ready = async (p) => { if (!p.map) stop('The map of this project is not in the game.'); const all = (await call('/maps')).maps, m = all.find((x) => x.id === p.map) ?? all.map((x) => x.empty).find((x) => x?.id === p.map) ?? stop('The map of this project is not in the game.'); if (!m.loaded) { await call(`/maps/${m.id}/load`, {}); await wait(); } return p.id; };
   const given = async (s) => { const text = s === '-' ? await new Promise((ok) => { let t = ''; process.stdin.setEncoding('utf8').on('data', (d) => (t += d)).on('end', () => ok(t)); }) : /^\s*[[{]/.test(s ?? '') ? s : await fs.readFile(s ?? stop('Give the commands as JSON or as a file.'), 'utf8'); try { return JSON.parse(text); } catch (e) { return stop(`The JSON could not be read: ${e.message}`); } };
   try {
@@ -46,8 +52,9 @@ async function main() {
     else if (what === 'maps') out((await call('/maps')).maps.map((m) => ({ id: m.id, name: m.name, title: m.title, planet: m.planet, modes: m.modes, ownPlanet: m.play, loaded: m.loaded })));
     else if (what === 'projects') out((await call('/projects')).projects);
     else if (what === 'new') {
-      const empty = args[0] === 'empty', { ground, ...land } = empty && args[2] ? await given(args[2]) : {}, m = empty ? emptyLand((await call('/maps')).maps, ground) : await mapOf(args[0]); if (!m.loaded) { await call(`/maps/${m.id}/load`, {}); await wait(); }
-      out(await call('/projects', { map: m.id, title: args[1] ?? (empty ? 'My planet' : `My ${m.title ?? m.name}`), ...(empty ? { base: 'bare', land } : flag('planet') ? { target: { kind: 'new' } } : {}) }));
+      const empty = args[0] === 'empty', { ground, modes, menus, ...land } = empty && args[2] ? await given(args[2]) : {}, m = empty ? emptyLand((await call('/maps')).maps, ground) : await mapOf(args[0]); if (!m.loaded) { await call(`/maps/${m.id}/load`, {}); await wait(); }
+      const target = empty ? (modes || menus !== undefined ? { kind: 'new', ...(modes ? { modes } : {}), ...(menus !== undefined ? { menus } : {}) } : undefined) : flag('planet') ? { kind: 'new' } : undefined;
+      out(await call('/projects', { map: m.id, title: args[1] ?? (empty ? 'My planet' : `My ${m.title ?? m.name}`), ...(empty ? { base: 'bare', land, ...(target ? { target } : {}) } : target ? { target } : {}) }));
     }
     else if (what === 'describe') out(await call(`/projects/${await ready(await projectOf(args[0]))}/describe`));
     else if (what === 'run') { const g = await given(args[1]); out(await call(`/projects/${await ready(await projectOf(args[0]))}/run`, { commands: Array.isArray(g) ? g : g.commands ?? [g], dry: flag('dry') })); }

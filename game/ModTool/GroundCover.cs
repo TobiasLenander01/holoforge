@@ -66,6 +66,18 @@ sealed class GroundCover
     }
 
     public void MoveWater(float by) { foreach (var p in Water.Where(p => p.triangles > 0)) { for (int k = 0; k < p.count; k++) { int v = p.vertices + k * p.stride + 4; Put(v, F(v) + by); } Heights(p, F(p.box + 4) + by, F(p.box + 16) + by); } }
+
+    // Hides old tracks, paths and blast streaks below the ground on bare planets.
+    public bool HideOld()
+    {
+        bool any = false;
+        foreach (var p in Flat.Concat(Solid).Where(p => p.triangles > 0))
+        {
+            if (Solid.Contains(p)) for (int k = 0; k < p.count; k++) Put(p.vertices + k * p.stride + 4, -1000f);
+            Heights(p, -1000f, -999f); any = true;
+        }
+        return any;
+    }
 }
 
 // The physics of the water: a compressed mesh, stored twice (once for 32-bit and once for 64-bit programs).

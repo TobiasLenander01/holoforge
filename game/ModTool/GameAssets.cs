@@ -187,7 +187,11 @@ sealed class Cargo
         foreach (var x in Links)
         {
             x.from.LinkAsset(x.to); // a data chunk is registered under the name of the file it belongs to
-            if (x.to is ChunkAssetEntry chunk && x.from is ResAssetEntry res && res.ResType == (uint)ResourceType.Texture) chunk.FirstMip = Game.ReadAll(Am.GetRes(res))[31];
+            if (x.to is ChunkAssetEntry chunk && x.from is ResAssetEntry res && res.ResType == (uint)ResourceType.Texture)
+            {
+                chunk.FirstMip = Game.ReadAll(Am.GetRes(res))[31];
+                if (chunk.H32 == 0) chunk.H32 = Frosty.Hash.Fnv1.HashString(res.Name.ToLower());
+            }
         }
         foreach (var x in Ebx) c.Bring(x, bundle); foreach (var x in Res) c.Bring(x, bundle); foreach (var x in Chunks) c.Bring(x, bundle);
     }

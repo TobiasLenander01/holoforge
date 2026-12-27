@@ -268,6 +268,98 @@ sealed class GroundPaint
         }
         if (b.find.Values.Any(s => (s.layer != 0 || !s.solid || !s.finest) && (cover == 0 || s.layer != cover) && !a.find.ContainsKey((s.layer, s.size, s.ix, s.iz)))) throw bad;
     }
+
+    // Covers the entire map uniformly with layer 0 alone (cover == 0) or layer 0 + one cover layer (cover > 0).
+    // Preserves the finest square resolution of ANY layer at every place (so areas where layer 0 was hidden under
+    // buildings or cliffs never become coarser). When soft is true and cover > 0, density gently varies in [145..255].
+    public Outcome CoverAll(int cover, bool soft = false)
+    {
+        int pictures = Pictures(root);
+        var groups = new Dictionary<(float, int, int), Node>();
+        void MapNodes(Node n) { groups[(n.size, n.gx, n.gz)] = n; if (n.children != null) foreach (var c in n.children) MapNodes(c); }
+        MapNodes(root);
+
+        // Collect every distinct square place (size, ix, iz) across all layers so no fine tile is ever lost.
+        var allPlaces = new HashSet<(float size, int ix, int iz)>();
+        foreach (var n in nodes) foreach (var s in n.squares) allPlaces.Add((s.size, s.ix, s.iz));
+        // If any parent square has at least one child square, fill all 4 children (they always live in the same child node)
+        // so every parent has all 85 bits set and no quadrant is ever left unpainted.
+        foreach (var p in allPlaces.OrderByDescending(x => x.size).ToList())
+        {
+            float half = p.size / 2;
+            bool hasChild = allPlaces.Contains((half, p.ix * 2, p.iz * 2)) || allPlaces.Contains((half, p.ix * 2 + 1, p.iz * 2))
+                || allPlaces.Contains((half, p.ix * 2, p.iz * 2 + 1)) || allPlaces.Contains((half, p.ix * 2 + 1, p.iz * 2 + 1));
+            if (!hasChild || !groups.TryGetValue((half, p.ix >> 1, p.iz >> 1), out var cn) || cn.squares.Count == 0) continue;
+            for (int q = 0; q < 4; q++) allPlaces.Add((half, p.ix * 2 + q % 2, p.iz * 2 + q / 2));
+        }
+
+        int need = cover > 0 ? allPlaces.Count : 0;
+        if (need > pictures) return null;
+        var fullBits = Enumerable.Repeat((byte)1, 85).ToArray();
+        byte[] solid255 = cover > 0 && !soft ? Enumerable.Repeat((byte)255, side * side).ToArray() : null;
+        int removed = 0;
+        var byNode = allPlaces.GroupBy(p => groups[(p.size, p.ix >> 2, p.iz >> 2)]).ToDictionary(g => g.Key, g => g.ToList());
+        foreach (var n in nodes)
+        {
+            removed += n.squares.Count;
+            n.squares.Clear();
+            if (!byNode.TryGetValue(n, out var list)) continue;
+            foreach (var p in list)
+            {
+                float x0 = corner + p.ix * p.size, z0 = corner + p.iz * p.size;
+                bool fin = !allPlaces.Contains((p.size / 2, p.ix * 2, p.iz * 2));
+                n.squares.Add(new Square { layer = 0, ix = p.ix, iz = p.iz, x0 = x0, z0 = z0, size = p.size, finest = fin, solid = true, bits = (byte[])fullBits.Clone(), was = (byte[])fullBits.Clone() });
+                if (cover > 0)
+                {
+                    byte[] px = solid255;
+                    if (soft)
+                    {
+                        px = new byte[side * side];
+                        float step = p.size / (side - 2 * edge);
+                        for (int z = 0; z < side; z++) for (int x = 0; x < side; x++)
+                        {
+                            double wx = x0 + (x - edge + 0.5) * step, wz = z0 + (z - edge + 0.5) * step;
+                            px[z * side + x] = (byte)Math.Round(145 + 110 * Math.Max(0, Math.Min(1, (Patches(wx, wz, step) - 0.3f) / 0.7f)));
+                        }
+                    }
+                    n.squares.Add(new Square { layer = cover, ix = p.ix, iz = p.iz, x0 = x0, z0 = z0, size = p.size, finest = fin, solid = false, bits = (byte[])fullBits.Clone(), was = (byte[])fullBits.Clone(), pixels = px });
+                }
+            }
+            n.squares.Sort((a, b) => Order(a).CompareTo(Order(b)));
+        }
+        return new Outcome { file = Write(), cleared = 1, covered = cover > 0 ? 1 : 0, removed = removed };
+    }
+
+    // Verifies the result of CoverAll: heights untouched, every active cell shows only {0} or {0, cover}, and all file rules hold.
+    public static void CheckFull(byte[] was, byte[] now, int start, int cover)
+    {
+        var bad = new Exception("The paint of the ground could not be changed safely, so no mod was made.");
+        var a = new GroundPaint(was, start); var b = new GroundPaint(now, start);
+        if (!Same(was, 0, now, 0, start) || a.d.Length - a.end != b.d.Length - b.end) throw bad;
+        if (Pictures(b.root) > Pictures(a.root)) throw bad;
+        long want = cover > 0 ? (1L | (1L << cover)) : 1L;
+        foreach (var s in b.find.Values)
+        {
+            if (!s.Any || (s.layer != 0 && s.layer != cover)) throw bad;
+            if (s.layer == 0 && !s.solid) throw bad;
+            if (cover > 0 && s.layer == cover && s.solid) throw bad;
+            if (s.finest) continue;
+            for (int i = 0; i < 4; i++)
+            {
+                var key = (s.layer, s.size / 2, s.ix * 2 + i % 2, s.iz * 2 + i / 2);
+                if (!b.find.TryGetValue(key, out var small))
+                {
+                    for (int q = 0; q < 16; q++) if (s.bits[21 + (i / 2 * 4 + q / 4) * 8 + i % 2 * 4 + q % 4] != 0) throw bad;
+                }
+                else for (int q = 0; q < 16; q++) if (s.bits[21 + (i / 2 * 4 + q / 4) * 8 + i % 2 * 4 + q % 4] != small.bits[5 + q]) throw bad;
+            }
+        }
+        foreach (var p in b.Places())
+        {
+            var seen = b.Seen(p.size, p.ix, p.iz, true);
+            for (int i = 0; i < 85; i++) if (seen[i] != 0 && seen[i] != want) throw bad;
+        }
+    }
     static bool Same(byte[] a, int p, byte[] b, int q, int n) { for (int i = 0; i < n; i++) if (a[p + i] != b[q + i]) return false; return true; }
 
     // Where the colours start.

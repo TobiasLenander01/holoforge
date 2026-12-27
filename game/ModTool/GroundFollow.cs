@@ -105,9 +105,9 @@ sealed class GroundFollow
     // Empty land: what belonged to the old buildings but can't be seen in the editor. Invisible walls, planes that hide what is behind them, the light of lamps, indoor smoke.
     // Only in layers of the map itself and those that all game modes share. What one game mode brings stays, and so do weather and battles far away. Burning wrecks and pillars of smoke go too, also the ones that can be seen from afar.
     static readonly Regex oneMode = new Regex("^(FantasyBattle|Mode|Hero|HvsV|TeamDeath|Planetary|Outro|Lobby|EOR|Skirmish|Cinematic)", RegexOptions.IgnoreCase),
-        inside = new Regex("indoor|int[eh]rior|god_?ray|steam|smoke|fire|drips|incense|cavern|brokenequipment", RegexOptions.IgnoreCase), away = new Regex("far|beyon|_bg_", RegexOptions.IgnoreCase), burning = new Regex("wreck|smoke_?(stack|pillar)|burn|fire_?smoke|smoke_?rising", RegexOptions.IgnoreCase); // "interior" is misspelled in some names
+        inside = new Regex("indoor|int[eh]rior|god_?ray|steam|smoke|fire|drips|incense|cavern|brokenequipment|electricit", RegexOptions.IgnoreCase), away = new Regex("far|beyon|_bg_", RegexOptions.IgnoreCase), burning = new Regex("wreck|smoke_?(stack|pillar)|burn|fire_?smoke|smoke_?rising", RegexOptions.IgnoreCase), darkVe = new Regex("No_?Sun|Sun_?OFF|Interior|Basement|Underwater", RegexOptions.IgnoreCase); // "interior" is misspelled in some names
     const double Under = 500; bool shared;
-    bool Old(object o, string type) => shared && !Kills(o) && (type == "OBBCollisionEntityData" || type == "SphereCollisionEntityData" || type.StartsWith("Occluder") || type == "SimpleVolumetricsEntityData" || Regex.IsMatch(type, "^Pbr(Sphere|Spot|Rectangular|Tube)LightEntityData$") || type == "EffectReferenceObjectData" && (burning.IsMatch(NameOf(o)) || inside.IsMatch(NameOf(o)) && !away.IsMatch(NameOf(o))));
+    bool Old(object o, string type) => shared && !Kills(o) && (type == "OBBCollisionEntityData" || type == "SphereCollisionEntityData" || type.StartsWith("Occluder") || type == "SimpleVolumetricsEntityData" || Regex.IsMatch(type, "^Pbr(Sphere|Spot|Rectangular|Tube)LightEntityData$") || type == "VisualEnvironmentReferenceObjectData" && darkVe.IsMatch(NameOf(o)) || type == "EffectReferenceObjectData" && (burning.IsMatch(NameOf(o)) || inside.IsMatch(NameOf(o)) && !away.IsMatch(NameOf(o))));
 
     public GroundFollow(ExportContext c, Footing foot) { this.c = c; this.foot = foot; }
 
@@ -149,6 +149,15 @@ sealed class GroundFollow
     // Far below the ground, like objects that the user removes. Nothing that refers to it breaks.
     void Bury(object o, int i)
     {
+        if (o.GetType().Name == "VisualEnvironmentReferenceObjectData" && Game.Has(o, "Excluded"))
+        {
+            dynamic mine = Mine(i); if (!(bool)mine.Excluded) { mine.Excluded = true; Done(i, "Excluded"); }
+            return;
+        }
+        if (o.GetType().Name.StartsWith("Occluder") && Game.Has(o, "Visible"))
+        {
+            dynamic mine = Mine(i); if ((bool)mine.Visible) { mine.Visible = false; Done(i, "Visible"); }
+        }
         string field = Game.Has(o, "BlueprintTransform") ? "BlueprintTransform" : "Transform"; if (Game.Has(o, field)) Move(i, field, Mat.From(o.GetType().GetProperty(field).GetValue(o)).Then(world), -Under);
         if (Game.Has(o, "Position") && Game.Has(o, "Radius") && o.GetType().Name == "SphereCollisionEntityData") { dynamic mine = Mine(i), p = mine.Position; Lift(p, -Under); mine.Position = p; Done(i, "Position"); }
     }

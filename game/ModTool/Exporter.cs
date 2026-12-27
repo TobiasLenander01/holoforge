@@ -24,7 +24,7 @@ sealed class EditFile
     public string title, description;
     public List<Edit> edits = new List<Edit>(), copies = new List<Edit>();
     public List<string> skip = new List<string>(), copy = new List<string>(); // for finding what the game trips over: kinds of changes to leave out, and files of the map the planet gets an unchanged copy of
-    public string files; // folder with the files the user added
+    public string files, folder; // folder with the files the user added; optional imported map folder for multi-donor mods
     public Dictionary<string, JToken> features = new Dictionary<string, JToken>();
 }
 
@@ -67,8 +67,19 @@ sealed class Exporter
     string Name(int i) => scene.items[scene.objects[i][2]].name;
     static bool Sound(float[] m) => m != null && m.Length == 12 && m.All(v => !float.IsNaN(v) && !float.IsInfinity(v) && Math.Abs(v) < 100000);
 
-    // Several planets in one mod: each edit file becomes one of them.
-    public static void Together(string folder, IEnumerable<string> edits, string output) { NewMaps all = null; foreach (string e in edits) { var x = new Exporter(folder, e, output); x.Run(all = all ?? new NewMaps { title = x.input.title, description = x.input.description }); } if (all == null) throw new Exception("There is no planet to make."); all.Finish(output); }
+    // Several planets in one mod: each edit file becomes one of them (and may specify its own imported map folder).
+    public static void Together(string folder, IEnumerable<string> edits, string output)
+    {
+        NewMaps all = null;
+        foreach (string e in edits)
+        {
+            var raw = JsonConvert.DeserializeObject<EditFile>(File.ReadAllText(e));
+            var x = new Exporter(string.IsNullOrWhiteSpace(raw.folder) ? folder : raw.folder, e, output);
+            x.Run(all = all ?? new NewMaps { title = x.input.title, description = x.input.description });
+        }
+        if (all == null) throw new Exception("There is no planet to make.");
+        all.Finish(output);
+    }
     public bool Skip(string kind) => input.skip.Contains(kind);
 
     public void Run(NewMaps into = null)

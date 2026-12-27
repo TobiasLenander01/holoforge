@@ -106,17 +106,34 @@ sealed class LightFeature : Feature
     }
     internal static bool Active(object o, string field) { var (mask, bit) = Mark(o, field); return (Convert.ToUInt32(Get(o, mask)) & bit) != 0; }
 
-    static void Set(ExportContext c, string file, int index, object o, string field, params float[] v)
+    internal static void MarkRaw(object o, string field)
     {
-        var p = o.GetType().GetProperty(field); object now = p.GetValue(o); if (v.Any(x => float.IsNaN(x) || float.IsInfinity(x))) throw new Exception("A light setting is not a number.");
-        if (now is bool) p.SetValue(o, v[0] > 0.5f); else if (now is float) p.SetValue(o, v[0]);
-        else { dynamic d = now; string t = now.GetType().Name; d.x = v[0]; d.y = v[1]; if (t != "Vec2") d.z = v[2]; if (t == "Vec4") d.w = v[3]; p.SetValue(o, d); }
-        c.Allow(file, index + "." + field);
         var list = (IList)Get(o, "PropertyOverrides"); var (mask, bit) = Mark(o, field); uint flags = Convert.ToUInt32(Get(o, mask)); bool listed = list.Cast<object>().Any(x => x.ToString() == field);
         if (listed != ((flags & bit) != 0)) throw new Exception("This map keeps its light settings in a way the editor does not know.");
         if (listed) return;
         list.Add(Activator.CreateInstance(list.GetType().GetGenericArguments()[0], field)); var m = o.GetType().GetProperty(mask); m.SetValue(o, Convert.ChangeType(flags | bit, m.PropertyType));
-        c.Allow(file, index + ".PropertyOverrides"); c.Allow(file, index + "." + mask);
+    }
+
+    internal static void SetRaw(object o, string field, params float[] v)
+    {
+        var p = o.GetType().GetProperty(field); object now = p.GetValue(o); if (v.Any(x => float.IsNaN(x) || float.IsInfinity(x))) throw new Exception("A light setting is not a number.");
+        if (now is bool) p.SetValue(o, v[0] > 0.5f); else if (now is float) p.SetValue(o, v[0]);
+        else { dynamic d = now; string t = now.GetType().Name; d.x = v[0]; d.y = v[1]; if (t != "Vec2") d.z = v[2]; if (t == "Vec4") d.w = v[3]; p.SetValue(o, d); }
+        MarkRaw(o, field);
+    }
+
+    static void Set(ExportContext c, string file, int index, object o, string field, params float[] v)
+    {
+        bool isAdded = c.ClonedVe.Values.Contains(file, StringComparer.OrdinalIgnoreCase);
+        var p = o.GetType().GetProperty(field); object now = p.GetValue(o); if (v.Any(x => float.IsNaN(x) || float.IsInfinity(x))) throw new Exception("A light setting is not a number.");
+        if (now is bool) p.SetValue(o, v[0] > 0.5f); else if (now is float) p.SetValue(o, v[0]);
+        else { dynamic d = now; string t = now.GetType().Name; d.x = v[0]; d.y = v[1]; if (t != "Vec2") d.z = v[2]; if (t == "Vec4") d.w = v[3]; p.SetValue(o, d); }
+        if (!isAdded) c.Allow(file, index + "." + field);
+        var list = (IList)Get(o, "PropertyOverrides"); var (mask, bit) = Mark(o, field); uint flags = Convert.ToUInt32(Get(o, mask)); bool listed = list.Cast<object>().Any(x => x.ToString() == field);
+        if (listed != ((flags & bit) != 0)) throw new Exception("This map keeps its light settings in a way the editor does not know.");
+        if (listed) return;
+        list.Add(Activator.CreateInstance(list.GetType().GetGenericArguments()[0], field)); var m = o.GetType().GetProperty(mask); m.SetValue(o, Convert.ChangeType(flags | bit, m.PropertyType));
+        if (!isAdded) { c.Allow(file, index + ".PropertyOverrides"); c.Allow(file, index + "." + mask); }
     }
 
     internal static object Part(List<object> all, LightSetting s) => s.param != null ? all.FirstOrDefault(o => o.GetType().Name == "ShaderParamsComponentData" && ((dynamic)o).ParameterName.ToString() == s.param) : all.FirstOrDefault(o => o.GetType().Name == s.part + "ComponentData");
@@ -191,10 +208,12 @@ sealed class LightFeature : Feature
         foreach (var look in known)
         {
             var asked = looks[look.Key] as JObject; var picture = skies[look.Key] as JObject; if ((asked == null || asked.Count == 0) && picture == null) continue;
-            var asset = c.Open(look.Key); var parts = asset.Objects.ToList(); asked = asked ?? new JObject();
-            foreach (var p in asked.Properties().OrderBy(q => q.Name == "fogTint")) { var s = Settings.FirstOrDefault(x => x.key == p.Name) ?? throw new Exception("Unknown light setting: " + p.Name); Apply(c, look.Key, parts, s, p.Value); }
-            Follow(c, look.Key, parts, asked); if (asked.Count > 0) changed++;
-            if (picture != null) { SkyPicture.Replace(c, look.Key, parts, picture, Set, asked["skyFlow"] == null); painted++; }
+            bool cloned = c.ClonedVe.TryGetValue(look.Key, out var targetFile); string file = cloned ? targetFile : look.Key;
+            var asset = cloned ? Am.GetEbx(Am.GetEbxEntry(file)) : c.Open(file); var parts = asset.Objects.ToList(); asked = asked ?? new JObject();
+            foreach (var p in asked.Properties().OrderBy(q => q.Name == "fogTint")) { var s = Settings.FirstOrDefault(x => x.key == p.Name) ?? throw new Exception("Unknown light setting: " + p.Name); Apply(c, file, parts, s, p.Value); }
+            Follow(c, file, look.Key, parts, asked); if (asked.Count > 0) changed++;
+            if (picture != null) { SkyPicture.Replace(c, file, parts, picture, Set, asked["skyFlow"] == null); painted++; }
+            if (cloned) { asset.Update(); Am.ModifyEbx(file, asset); }
         }
         string far = (string)edits["farShadows"]; if (far != null && far != "keep") FarShadows(c, far);
         if (changed > 0) c.Note(changed == 1 ? "light changed" : $"light changed in {changed} places"); if (painted > 0) c.Note("sky picture replaced");
@@ -221,11 +240,11 @@ sealed class LightFeature : Feature
     }
 
     // Things that repeat the sun's direction have to go along with it.
-    static void Follow(ExportContext c, string file, List<object> parts, JObject asked)
+    static void Follow(ExportContext c, string file, string origFile, List<object> parts, JObject asked)
     {
         if (asked["sunTurn"] == null && asked["sunHeight"] == null) return;
         object sun = parts.First(o => o.GetType().Name == "OutdoorLightComponentData"), sky = parts.FirstOrDefault(o => o.GetType().Name == "SkyComponentData"); float turn = (float)Get(sun, "SunRotationX"), height = (float)Get(sun, "SunRotationY");
-        object before = Game.Load(file).Objects.ElementAt(parts.IndexOf(sun)); if ((bool)Get(sun, "ShadowSunRotationEnable") && Active(sun, "ShadowSunRotationEnable")) Set(c, file, parts.IndexOf(sun), sun, "ShadowSunRotationEnable", 0);
+        object before = Game.Load(origFile).Objects.ElementAt(parts.IndexOf(sun)); if ((bool)Get(sun, "ShadowSunRotationEnable") && Active(sun, "ShadowSunRotationEnable")) Set(c, file, parts.IndexOf(sun), sun, "ShadowSunRotationEnable", 0);
         if (sky != null && asked["skyTurn"] == null && asked["sunTurn"] != null) { double r = (float)Get(sky, "PanoramicRotation") + (turn - (float)Get(before, "SunRotationX")) / 360.0; Set(c, file, parts.IndexOf(sky), sky, "PanoramicRotation", (float)(r - Math.Floor(r))); }
         foreach (dynamic o in parts.Where(o => o.GetType().Name == "ShaderParamsComponentData")) if (o.ParameterName.ToString() == "SunDirection") { var d = Direction(turn, height); Set(c, file, parts.IndexOf((object)o), (object)o, "Vec4Value", d[0], d[1], d[2], (float)o.Vec4Value.w); }
     }

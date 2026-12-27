@@ -202,11 +202,29 @@ sealed partial class NewMaps
     // Files that are shared with other maps can't have a copy, so they change everywhere.
     void Leave(Edited edited, HashSet<AssetEntry> moved, Made m)
     {
-        var stay = new List<byte[]>(); foreach (var f in edited.files) if (!moved.Contains(Am.GetEbxEntry(f.Key))) { var a = f.Value; fresh["ebx " + f.Key.ToLower()] = () => Game.Bytes(a); if (a.Dependencies.Any(d => Am.GetEbxEntry(d)?.IsAdded == true)) throw new Exception(f.Key + " can't be changed for the new map only."); everywhere.Add(f.Key); }
-        foreach (var r in edited.resources) if (!moved.Contains(Am.GetResEntry(r.Key))) { var d = r.Value; fresh["res " + r.Key.ToLower()] = () => d; stay.Add(d); everywhere.Add(r.Key); }
+        var stay = new List<byte[]>(); var stayDepots = new List<ResAssetEntry>();
+        foreach (var f in edited.files) if (!moved.Contains(Am.GetEbxEntry(f.Key))) { var a = f.Value; fresh["ebx " + f.Key.ToLower()] = () => Game.Bytes(a); if (a.Dependencies.Any(d => Am.GetEbxEntry(d)?.IsAdded == true)) throw new Exception(f.Key + " can't be changed for the new map only."); everywhere.Add(f.Key); }
+        foreach (var r in edited.resources) if (!moved.Contains(Am.GetResEntry(r.Key))) { var e = Am.GetResEntry(r.Key); var d = r.Value; fresh["res " + r.Key.ToLower()] = () => d; stay.Add(d); if ((ResourceType)e.ResType == ResourceType.ShaderBlockDepot) stayDepots.Add(e); everywhere.Add(r.Key); }
         foreach (var c in edited.chunks) if (!moved.Contains(Am.GetChunkEntry(c.Key))) { var d = c.Value; fresh["chunk " + c.Key] = () => d; everywhere.Add(c.Key.ToString()); }
         foreach (string n in edited.addedEbx) { string name = n; fresh["ebx " + n.ToLower()] = () => Game.Bytes(Am.GetEbx(Am.GetEbxEntry(name))); } foreach (var r in edited.addedRes) { var d = r.Value; fresh["res " + r.Key.ToLower()] = () => d; }
         foreach (var c in edited.addedChunks) { var d = c.Value; fresh["chunk " + c.Key] = () => d; if (stay.Any(s => Holds(s, c.Key))) keep.Add(Am.GetChunkEntry(c.Key)); }
+        // Textures referenced by a shared ShaderBlockDepot stay in the original map's bundle too so it never crashes.
+        foreach (var dep in stayDepots)
+        {
+            foreach (var picId in new Depot(edited.resources[dep.Name], dep.ModifiedEntry?.ResMeta ?? dep.ResMeta).Pictures)
+            {
+                if (!GameAssets.Textures.TryGetValue(picId, out var texEbx)) continue;
+                keep.Add(texEbx);
+                var texRes = Am.GetResEntry(texEbx.Name.ToLower());
+                if (texRes == null) { dynamic root = Am.GetEbx(texEbx, true).RootObject; if (Game.Has(root, "Resource")) texRes = Am.GetResEntry((ulong)root.Resource); }
+                if (texRes != null)
+                {
+                    keep.Add(texRes);
+                    var head = Game.ReadAll(Am.GetRes(texRes)); var b = new byte[16]; Buffer.BlockCopy(head, 32, b, 0, 16);
+                    var chk = Am.GetChunkEntry(new Guid(b)); if (chk != null) keep.Add(chk);
+                }
+            }
+        }
         foreach (string k in edited.brought) if (!fresh.ContainsKey(k)) brought.Add(k);
     }
     readonly HashSet<string> everywhere = new HashSet<string>(StringComparer.OrdinalIgnoreCase); readonly HashSet<AssetEntry> keep = new HashSet<AssetEntry>();

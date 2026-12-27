@@ -78,12 +78,11 @@ sealed partial class HeightTree
     void Put(int p, int v) { d[p] = (byte)v; d[p + 1] = (byte)(v >> 8); }
     int PairLevel(int k) { int p = 0; for (int i = 0; i < k; i++) p += 4 << 2 * i; return p; } // coarse first, each with a low and a high value
 
-    // A stored low/high pair follows the heights it was made from. Where it reached a little further than those, it still does, by as much and no more:
-    // a pair that also held the old ground would make the game think that this land can be seen from everywhere.
+    // A stored low/high pair follows the new heights tightly, without carrying stale slack from old cliffs or closed holes.
     void Move(int p, int low, int high, int newLow, int newHigh)
     {
-        int a = Get(p), b = Get(p + 2); if (low > high) { Put(p, Math.Min(a, newLow)); Put(p + 2, Math.Max(b, newHigh)); return; }
-        Put(p, Math.Max(0, newLow - Math.Max(0, low - a))); Put(p + 2, Math.Min(65535, newHigh + Math.Max(0, b - high)));
+        if (newHigh == 0) { int a = Get(p), b = Get(p + 2); Put(p, Math.Min(a, newLow)); Put(p + 2, Math.Max(b, newHigh)); return; }
+        Put(p, newLow); Put(p + 2, newHigh);
     }
 
     (int, int) Range(byte[] f, Node n, int x0, int z0, int x1, int z1)
@@ -144,10 +143,10 @@ sealed partial class HeightTree
         Height(n, n.box + 4, OldPair(0, 0), Get(n.pairs)); Height(n, n.box + 16, OldPair(0, 1), Get(n.pairs + 2)); return true;
     }
 
-    // The box around a square ends at its lowest and highest sample.
+    // The box around a square ends tightly at its lowest and highest sample.
     void Height(Node n, int p, int was, int now)
     {
-        if (was == now) return; float y = BitConverter.ToSingle(d, p), unit = tall / 65535, more = y - was * unit; bool top = p > n.box + 4; if (top ? more < 0 : more > 0) more = 0; BitConverter.GetBytes(now * unit + more).CopyTo(d, p);
+        if (was == now) return; float unit = tall / 65535; BitConverter.GetBytes(now * unit).CopyTo(d, p);
     }
 
     // A rough version of the ground, never above it, that the game uses to skip things hidden behind hills. It has to go down with the ground, or
@@ -195,7 +194,10 @@ sealed partial class HeightTree
         for (int z = 0; z < detailSide; z++) for (int x = 0; x < detailSide; x++)
         {
             int ax = Math.Max(0, Math.Min(last, edge + (x - border) * cell)), az = Math.Max(0, Math.Min(last, edge + (z - border) * cell)); bool touched = false; for (int j = az; j <= az + cell && !touched; j++) for (int i = ax; i <= ax + cell; i++) if (moved[j * side + i] != 0) { touched = true; break; }
-            if (!touched) continue; int off = Uneven(n, ax, az, cell); d[n.detail + z * detailSide + x] = off < 0 ? (byte)255 : values[Bin(off)];
+            if (!touched) continue;
+            int off = Uneven(n, ax, az, cell);
+            int smoothCap = n.level >= 6 ? Math.Min(255, off / 2) : Math.Min(255, off);
+            d[n.detail + z * detailSide + x] = off < 0 ? (byte)255 : (byte)Math.Min(values[Bin(off)], smoothCap);
         }
     }
 
