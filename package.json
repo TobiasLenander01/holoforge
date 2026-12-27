@@ -1,0 +1,14 @@
+{
+  "name": "holoforge",
+  "version": "0.2.0",
+  "description": "A map editor for STAR WARS Battlefront II (2017) that makes mods for Kyber",
+  "license": "GPL-3.0-or-later",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.2" },
+  "scripts": {
+    "start": "node server.mjs --open",
+    "build": "dotnet build game/ModTool -c Release",
+    "test": "node --test"
+  }
+}

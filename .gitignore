@@ -1,0 +1,28 @@
+# Your own work and settings
+/exports/
+/game/projects/
+/game/deleted-projects/
+/game/settings.json
+
+# Read from the game. Never commit these: they belong to the game's owners.
+/game/cache/
+*.fbmod
+
+# Frosty, if you unpack it in the project
+/frosty/
+
+# Built files
+/game/ModTool/bin/
+/game/ModTool/obj/
+node_modules/
+
+# Editors and system files
+.vs/
+.vscode/
+.idea/
+.claude/
+*.user
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

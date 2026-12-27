@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Needs the files of Frosty Editor 1.0.6.4 (beta 2 or newer). Its folder comes from the first of these that is set:
+       -p:Frosty=path, the variable HOLOFORGE_FROSTY, "frosty" in game/settings.json (chosen on Holoforge's start screen), a folder "frosty" in the project. -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>8.0</LangVersion>
+    <SettingsFile>$(MSBuildThisFileDirectory)..\settings.json</SettingsFile>
+    <Frosty Condition="'$(Frosty)' == ''">$(HOLOFORGE_FROSTY)</Frosty>
+    <Frosty Condition="'$(Frosty)' == '' And Exists('$(SettingsFile)')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(SettingsFile)')), '(?&lt;="frosty":\s*")[^"]+').Value.Replace('\\', '\'))</Frosty>
+    <Frosty Condition="'$(Frosty)' == ''">$(MSBuildThisFileDirectory)..\..\frosty</Frosty>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="FrostySdk"><HintPath>$(Frosty)\FrostySdk.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="FrostyCore"><HintPath>$(Frosty)\FrostyCore.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="MeshSetPlugin"><HintPath>$(Frosty)\Plugins\MeshSetPlugin.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="FrostyHash"><HintPath>$(Frosty)\FrostyHash.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="NAudio"><HintPath>$(Frosty)\ThirdParty\NAudio.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(Frosty)\ThirdParty\Newtonsoft.Json.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="System.Xaml" />
+  </ItemGroup>
+  <Target Name="NeedsFrosty" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(Frosty)\FrostySdk.dll')" Text="Frosty Editor was not found in &quot;$(Frosty)&quot;. Choose it on Holoforge's start screen, or add -p:Frosty=&quot;folder with FrostyEditor.exe&quot;." />
+  </Target>
+</Project>

@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Holoforge</title>
+<link rel="icon" href="/logo.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<canvas id="stars" aria-hidden="true"></canvas>
+
+<div id="home">
+  <header class="bar"><img src="/logo.svg" alt="" width="30" height="30"><span class="brand">Holoforge</span><span class="tagline">Map editor for Battlefront II</span><span class="gap"></span><span id="home-buttons"></span></header>
+  <div class="home-body">
+    <div class="home-main">
+      <section id="mine" hidden><h1>Continue</h1><div id="project-list"></div></section>
+      <section>
+        <div class="home-head"><h1>Choose a map to start from</h1><label class="search"><input id="map-search" type="search" placeholder="Search maps or planets" aria-label="Search maps or planets"></label></div>
+        <nav id="kinds" aria-label="Kind of map"></nav>
+        <p id="home-note" class="muted" role="status"></p>
+        <div id="map-list"></div>
+      </section>
+    </div>
+    <aside id="detail"><canvas id="big-globe"></canvas><div id="detail-text"></div></aside>
+  </div>
+</div>
+
+<div id="editor" hidden>
+  <header class="bar">
+    <button id="btn-home" class="quiet" title="Back to your maps"><img src="/logo.svg" alt="" width="24" height="24"><span>Maps</span></button>
+    <input id="title" maxlength="60" aria-label="Name of your map" title="Name of your map" spellcheck="false">
+    <span id="save-state" role="status"></span>
+    <span class="gap"></span>
+    <span id="bar-buttons"></span>
+  </header>
+  <main>
+    <nav id="rail" aria-label="Tools"></nav>
+    <section id="stage">
+      <canvas id="view" tabindex="0" aria-label="3D view of the map"></canvas>
+      <svg id="gizmo" aria-hidden="true"></svg>
+      <div id="modes" role="toolbar" aria-label="Move, turn or resize"></div>
+      <div id="banner" role="alert" hidden></div>
+      <div id="hint"></div>
+      <div id="loading" hidden></div>
+    </section>
+    <aside id="panel"></aside>
+  </main>
+  <footer><span id="st-map"></span><span id="st-pos"></span><span class="gap"></span><span id="st-count"></span></footer>
+</div>
+
+<div id="toasts" role="status"></div>
+<dialog id="dialog"></dialog>
+<script type="module" src="/editor.js"></script>
+</body>
+</html>

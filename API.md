@@ -1,0 +1,71 @@
+# Holoforge for programs
+
+Everything the editor can do also works without clicking: from the command line, over HTTP, or from Node. All three use the same commands and the same saved projects. The editor may be open at the same time. It takes over changes within two seconds, as one step that Ctrl+Z undoes.
+
+## Command line
+
+```
+node holoforge.mjs guide                         every command with its arguments and an example (JSON)
+node holoforge.mjs maps                          the maps of the game
+node holoforge.mjs new Naboo_03 "My map"         a new project; reads the map from the game if needed (about a minute)
+node holoforge.mjs describe my-map               the map: start point, light values and ranges, music tracks, ground, limits, changes
+node holoforge.mjs run my-map commands.json      carries out commands; "-" reads them from the input, --dry saves nothing
+node holoforge.mjs library                       makes the library of all objects of the game (once)
+node holoforge.mjs view my-map out.png '{"from":[660,480,-10],"to":[700,440,60]}'
+node holoforge.mjs export my-map                 makes the mod in exports/mods
+node holoforge.mjs folders                       where the game and Frosty were found
+node holoforge.mjs folders game "D:\Games\STAR WARS Battlefront II"   chooses a folder; "auto" finds it again
+```
+
+Answers are JSON on the output. Progress and errors go to the error output, and an error ends with exit code 1.
+
+## A list of commands
+
+```json
+[
+  { "do": "find", "name": "tree poplar", "limit": 2, "as": "poplars" },
+  { "do": "shape", "brush": "raise", "at": [900, 300], "radius": 60, "metres": 15 },
+  { "do": "scatter", "ids": "poplars", "at": [900, 300], "radius": 60, "count": 80, "apart": 5, "avoid": 4, "seed": 7, "as": "wood" },
+  { "do": "size", "ids": "wood", "by": 1.1 },
+  { "do": "light", "mood": "evening", "set": { "sunTurn": 120 } }
+]
+```
+
+- Commands run in order. If one fails, nothing at all is saved, and the message names the command and the reason.
+- `"as"` names a result; later commands in the same list use that name as `ids`. `ids` also takes a number, a list, or a search such as `{ "name": "crate", "near": [680, 40], "radius": 20 }`.
+- Metres. X and Z lie flat, Y is up. Angles are in degrees. Colours are 0 to 1, in linear light.
+- The map's own objects keep their numbers. Copies and own models are numbered again on every save, so find them again in the next list.
+- Water and lights that belong to an object go along with it. `"family": false` changes one object alone.
+- Files are full paths on this computer. They are copied into the project.
+
+`guide` always lists the present commands. In short: `find`, `models`, `move`, `turn`, `size`, `copy`, `scatter`, `remove`, `restore` for objects; `height`, `shape`, `original ground`, `water` for the ground; `light`, `sky`; `song`, `track`; `planet`; `textures`, `texture`; `add model`, `place`, `model`; `library`, `place asset` for objects from other maps; `title`, `original`.
+
+## A good way to work
+
+1. `describe` the project, then `find` or `models` to see what is there.
+2. Try a list with `--dry`, then run it.
+3. `view` it and look at the picture. `"gameLight": true` shows the edited light, `{"object": 120}` goes to an object, `"select": [120]` marks it.
+4. `export`. The exporter reads the finished mod again and refuses a damaged one. How it looks and plays only the game can show.
+
+## HTTP
+
+The running editor listens on `http://localhost:4178`, for this computer only. Bodies and answers are JSON; errors are `{ "error": "..." }` with a status of 400 or higher. 428 means that a folder or the game tools are missing.
+
+| Request | Does |
+|---|---|
+| `GET /api/guide` | the commands |
+| `GET /api/maps`, `POST /api/maps/<map>/load` | lists maps; reads one from the game (a job) |
+| `GET /api/projects`, `POST /api/projects` `{ "map", "title" }` | lists; creates |
+| `GET /api/projects/<id>/describe` | the map and what is changed |
+| `POST /api/projects/<id>/run` `{ "commands": [...], "dry": false }` | carries out commands: `{ "saved", "revision", "results" }` |
+| `POST /api/projects/<id>/view` `{ "from", "to", "width", "height", ... }` | a PNG of the map |
+| `POST /api/projects/<id>/export?prepare` `{}` | makes the mod (a job); `prepare` first finishes planet pictures and movies |
+| `POST /api/assets` `{}`, `GET /api/assets` | makes the library (a job); reads it |
+| `GET /api/folders`, `POST /api/folders` `{ "game": path or null, "frosty": path or null }` | where the game and Frosty are; chooses a folder, `null` finds it automatically |
+| `GET /api/job` | progress of the running job: `{ "state", "percent", "text", "result", "error" }` |
+
+Only one job runs at a time. `view` and `prepare` use a hidden window of Edge or Chrome, which must be installed.
+
+## From Node
+
+`actions.mjs` exports `runCommands({ raw, folder, files }, commands)`, `describe(...)` and `guide()`. They read a project and return the changed one without saving it. The modules in `shared/` hold the rules both the page and the commands use.

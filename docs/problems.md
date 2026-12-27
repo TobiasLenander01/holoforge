@@ -1,0 +1,32 @@
+# Known limits and problems
+
+## Setting up
+
+| Message | What to do |
+|---|---|
+| Battlefront II was not found | Press **Folders** on the start screen and choose the folder with `starwarsbattlefrontii.exe`. |
+| That folder does not hold a complete Frosty Editor | Choose the folder with `FrostyEditor.exe`, from the full `FrostyEditor.zip`. The Mod Manager is not enough. |
+| The game tools are not built yet | Run `npm run build` in the project folder. It needs the .NET SDK. |
+| Node.js is needed | Install [Node.js](https://nodejs.org) 22.2 or newer and start again. |
+| Holoforge is already running | It opens the running one. Close the other black window if you want to start fresh. |
+
+The game was updated? Load your map again when Holoforge asks for it.
+
+## The game crashes while the map loads
+
+1. Make sure Kyber has the newest file. Export again, replace the file in Kyber's mods folder, restart Kyber.
+2. Use a collection with only this one mod.
+3. Take back the last thing you changed, and try again. Objects from the library are the most likely cause.
+4. Tell us in an issue: the map, what you changed, and the last lines of Kyber's log in `%APPDATA%\ArmchairDevelopers\Kyber\Logs`. Look through the log first and take out anything private.
+
+## What can't be changed
+
+- **Walking routes of bots** are baked into the map.
+- **Soft light, reflections and far shadows** are baked too. The sun, sky, fog and colours can be changed.
+- **The colour of water** stays as it is.
+- **Collision of your own models** is a box or nothing.
+- **Some library objects** get a simpler look on your map, because the map lacks their material. Some can't be placed at all, for example most leafy trees on maps that have no similar ones.
+- **Parts of Endor 01, Endor 04 and Scarif 02** are locked, because they store collision in a way Holoforge doesn't know.
+- **Removed objects** are shrunk and sunk out of sight, because the game expects its lists to stay complete.
+- **Music, textures and planets** can be shared by several maps. Holoforge says so when a change shows up elsewhere too.
+- **Campaign maps** are not offered.
