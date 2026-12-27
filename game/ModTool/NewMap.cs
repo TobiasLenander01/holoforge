@@ -55,7 +55,7 @@ sealed partial class NewMaps
     }
 
     // An edited map, as a map of its own. Returns what to tell the user.
-    public static string Publish(EditFile input, Scene scene, Edited edited, string output)
+    public static string Publish(EditFile input, Scene scene, Edited edited, string output, NewMaps into = null)
     {
         var t = input.target; var level = Am.GetEbxEntry(scene.level); var map = new Map { from = level.Name, about = input.about }; if (scene.bare) map.without.Add(Scenery(level) ?? throw new Exception("The land of this map can't be used without its scenery.")); var play = Maps.Play(level.Name);
         if (t?.kind == "new") { map.name = t.name; map.path = t.path; map.menus = t.menus; map.modes = t.modes; if (t.cover != null) map.cover = Path.Combine(input.files, Path.GetFileName(t.cover)); }
@@ -65,11 +65,11 @@ sealed partial class NewMaps
             map.name = input.title; map.path = $"Custom/Levels/{key}_Replaced/{key}_Replaced"; map.instead = place.Name; map.modes = play.Intersect(Maps.Play(place.Name)).ToList(); if (map.modes.Count == 0) throw new Exception($"{KeyOf(level.Name)} and {key} have no game mode in common, so one can't take the place of the other. Choose another map, or make a planet of its own.");
         }
         if (string.IsNullOrWhiteSpace(map.name) || map.name.Length > 60) throw new Exception("The planet needs a name of at most 60 letters."); var not = (map.modes ?? play).FirstOrDefault(x => !play.Contains(x)); if (not != null) throw new Exception($"{KeyOf(level.Name)} has no game mode {not}.");
-        var p = new NewMaps { title = input.title, description = input.description, maps = { map } }; Game.Progress(78, "Making " + map.name); p.Make(map, edited); p.Finish(output);
+        var p = into ?? new NewMaps { title = input.title, description = input.description }; p.maps.Add(map); map.modes = map.modes ?? play; Game.Progress(78, "Making " + map.name); Drop(edited, level, map.modes); p.Make(map, edited); if (into == null) p.Finish(output);
         return p.everywhere.Count == 0 ? "" : $", {p.everywhere.Count} shared files also change on the original map";
     }
 
-    void Finish(string output)
+    public void Finish(string output)
     {
         var p = this; p.Announce(); Game.Progress(82, "Adding the map to the menus"); p.Menus(); Game.Progress(84, "Checking the rules of the game"); foreach (var m in p.made) Check(m); p.CheckMenus();
         Game.Progress(88, "Writing the mod"); string temp = output + ".tmp"; Directory.CreateDirectory(Path.GetDirectoryName(output));
@@ -262,7 +262,7 @@ sealed partial class NewMaps
                 byte[] raw; if (r.HasHandler != (e.Type == TextType)) throw new Exception("The mod does not match the new map: " + key); if (r.HasHandler) { if (r.Handler != Hash(TextType) || !reader.GetResourceData(r).SequenceEqual(fresh[key]())) throw new Exception("The mod does not match the new map: " + key); continue; }
                 using (var cas = new CasReader(new MemoryStream(reader.GetResourceData(r)))) raw = cas.Read();
                 if (r.Type == ModResourceType.Ebx) { EbxAsset back; using (var x = EbxReader.CreateReader(new MemoryStream(raw), App.FileSystem)) back = x.ReadAsset<EbxAsset>(); raw = Game.Bytes(back); }
-                if (!raw.SequenceEqual(fresh[key]())) throw new Exception("The mod does not match the new map: " + key);
+                if (!Packing.Same(raw, fresh[key]())) throw new Exception("The mod does not match the new map: " + key);
             }
             if (left.Count > 0) throw new Exception("The mod is missing " + left.First());
         }

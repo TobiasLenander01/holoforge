@@ -9,7 +9,7 @@ node holoforge.mjs guide                         every command with its argument
 node holoforge.mjs maps                          the maps of the game
 node holoforge.mjs new Naboo_03 "My map"         a new project; reads the map from the game if needed (about a minute)
 node holoforge.mjs new Naboo_03 "My planet" --planet            the same, but the mod becomes a planet of its own
-node holoforge.mjs new empty "My planet" '{"kind":"dunes"}'    a new planet from empty land
+node holoforge.mjs new empty "My planet" '{"ground":"snow","kind":"dunes"}'    a new planet from empty land; ground: desert, snow or grass
 node holoforge.mjs describe my-map               the map: start point, light values and ranges, music tracks, ground, limits, changes
 node holoforge.mjs run my-map commands.json      carries out commands; "-" reads them from the input, --dry saves nothing
 node holoforge.mjs library                       makes the library of all objects of the game (once)

@@ -3,7 +3,9 @@ import { $, el, icon, button, api, show, toast, guard, title, ago, muted, steppe
 import { showFolders } from './setup.js';
 import { Planets } from './planets.js';
 import { landPicker } from './landpicker.js';
+import { bareMaps, groundOf } from '/shared/grounds.js';
 import { LANDS } from '/shared/landscapes.js';
+import { offlinePlaces } from '/shared/modes.js';
 import { NAME_MAX, cleanName, planetOf, idOf } from '/shared/target.js';
 
 const KINDS = [['All maps', () => true], ['Supremacy', (m) => m.modes.includes('SUPREMACY')], ['Galactic Assault', (m) => m.modes.includes('GALACTIC ASSAULT')], ['Heroes vs Villains', (m) => m.modes.includes('HEROES VS VILLAINS')], ['Starfighter', (m) => /\/Space\//.test(m.level)]];
@@ -37,7 +39,7 @@ const globe = (m) => el('canvas', { className: 'globe', data: { picture: m?.pict
 const paint = (root) => { for (const c of root.querySelectorAll('[data-picture]')) planets.draw(c, +c.dataset.picture); };
 
 // ---------- the front page ----------
-const bareMap = () => maps.find((m) => m.empty), ownable = () => maps.filter((m) => m.play?.length);
+const bareMap = () => { const all = bareMaps(maps).filter((m) => m.empty); return all.find((m) => m.id === making?.ground) ?? all[0]; }, ownable = () => maps.filter((m) => m.play?.length);
 function way(ico, name, text, note, act, off = false) { return el('button', { type: 'button', className: 'way', disabled: off, onclick: act }, el('i', {}, icon(ico)), el('b', { textContent: name }), el('span', { textContent: text }), note && el('small', { textContent: note })); }
 function draw() {
   const can = bareMap() || ownable().length;
@@ -59,14 +61,18 @@ function page(at, heading, text, body, { back, next, label = 'Next', ico = 'next
 function origin() {
   making ??= {}; const bare = bareMap(), many = ownable().length;
   page(0, 'How do you want to start?', null, el('div', { className: 'ways' },
-    way('ground', 'From scratch', 'An empty desert. You choose hills, dunes, a valley or mountains, and build on it.', bare ? 'Best for a world of your own.' : 'Not possible with these game tools yet.', guard(() => { making = { ...making, from: 'land' }; return landPage(); }), !bare),
+    way('ground', 'From scratch', 'Empty land. You choose hills, dunes, a valley or mountains, and build on it.', bare ? 'Best for a world of your own.' : 'Not possible with these game tools yet.', guard(() => { making = { ...making, from: 'land' }; return landPage(); }), !bare),
     way('copy', 'From a map of the game', 'A complete copy with all its buildings and trees, for you to change.', many ? 'Best to see results quickly.' : 'Not possible with these game tools yet.', () => { making = { ...making, from: 'map' }; pickMap(making); }, !many)), { back: () => { making = null; view('front'); } });
 }
 async function landPage() {
   // The picture shows the real place once it was read from the game, and until then one that is made up.
   const { empty } = bareMap(); let scene = null, floats = null;
   if (empty.loaded) try { const get = (f) => api(`/maps/${empty.id}/files/${f}`, { raw: true }); [scene, floats] = await Promise.all([get('scene.json').then((r) => r.json()), get('terrain.bin').then(async (r) => new Float32Array(await r.arrayBuffer()))]); } catch (e) { console.error(e); scene = null; }
-  const p = landPicker({ scene, floats, land: making.land }); const keep = () => { making.land = p.land; };
+  const now = bareMap(), p = landPicker({ scene, floats, land: making.land, tint: groundOf(now).tint }); const keep = () => { making.land = p.land; };
+  const grounds = bareMaps(maps).filter((m) => m.empty), choice = el('div', { className: 'land-grounds', role: 'radiogroup', ariaLabel: 'Ground' }, ...grounds.map((m) => { const g = groundOf(m), on = m === now, [a, b] = g.tint.map((c) => `rgb(${c.map((v) => Math.round(255 * (v * 1.6) ** (1 / 2.2))).join(' ')})`);
+    return el('button', { type: 'button', role: 'radio', ariaChecked: String(on), className: on ? 'on' : '', title: `Ground with ${g.text}`, onclick: guard(async () => { if (on) return; keep(); making.ground = m.id; await landPage(); $('make').querySelector('.land-grounds .on')?.focus(); }) }, el('i', { style: { background: `linear-gradient(120deg,${a} 55%,${b} 55%)` } }), el('span', { textContent: g.name })); }));
+  const places = offlinePlaces(now.play ?? []); if (places) choice.append(muted(`Without a server, a planet with this ground can be played in ${places}${places.includes('and') ? '' : ' only'}.`));
+  if (grounds.length > 1) p.root.querySelector('.land-side').prepend(choice);
   page(1, 'Choose your land', 'You can change every hill of it later.', p.root, { back: () => { keep(); origin(); }, next: () => { keep(); namePage(); } });
 }
 function namePage() {
@@ -75,7 +81,7 @@ function namePage() {
   const go = guard(async () => { const name = cleanName(input.value); wrong.textContent = name ? '' : 'Give your planet a name first.'; if (!name) return input.focus(); making.name = name; await open.create({ map: target.id, loaded: target.loaded, shown: land ? 'the empty land' : mapName(m), title: name, target: { kind: 'new' }, ...(land ? { base: 'bare', land: making.land } : {}) }); making = null; });
   input.onkeydown = (e) => { if (e.key === 'Enter') go(); };
   page(2, 'Name your planet', 'This name appears in the game. You can change it later.', el('div', { className: 'naming' }, el('label', { className: 'pick', htmlFor: 'planet-name' }, el('span', { textContent: 'Name' }), input), wrong,
-    el('dl', {}, el('dt', { textContent: 'Starts from' }), el('dd', { textContent: land ? `Empty land: ${LANDS[making.land.kind].name.toLowerCase()}` : `${mapName(m)}, ${title(m.planet)}` })), !target.loaded && muted('Holoforge first reads this place from the game. That takes about a minute and happens only once.')),
+    el('dl', {}, el('dt', { textContent: 'Starts from' }), el('dd', { textContent: land ? `Empty land: ${groundOf(bareMap()).name.toLowerCase()}, ${LANDS[making.land.kind].name.toLowerCase()}` : `${mapName(m)}, ${title(m.planet)}` })), !target.loaded && muted('Holoforge first reads this place from the game. That takes about a minute and happens only once.')),
   { back: land ? guard(landPage) : () => pickMap(making), next: go, label: 'Create planet', ico: 'plus' }); input.focus(); input.select();
 }
 

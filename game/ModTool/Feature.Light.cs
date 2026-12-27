@@ -231,9 +231,9 @@ sealed class LightFeature : Feature
     }
 
     // Shadows far from the camera are a stored picture made for the original sun. Space maps make them while playing instead; "live" copies those settings.
-    static void FarShadows(ExportContext c, string mode)
+    public static void FarShadows(ExportContext c, string mode)
     {
-        if (mode != "live" && mode != "off") throw new Exception("Unknown setting for far shadows."); var layers = (c.scene.features["light"] as JObject)["farShadows"] as JArray ?? new JArray(); int n = 0;
+        if (mode != "live" && mode != "off") throw new Exception("Unknown setting for far shadows."); var layers = (c.scene.features.TryGetValue("light", out var f) ? f as JObject : null)?["farShadows"] as JArray ?? new JArray(); int n = 0;
         foreach (string file in layers.Select(x => (string)x))
         {
             var asset = c.Open(file); int i = -1;
@@ -245,5 +245,27 @@ sealed class LightFeature : Feature
             }
         }
         if (n > 0) c.Note(mode == "live" ? "far shadows follow the sun" : "far shadows off");
+    }
+
+    // Some maps have two weathers, and the game picks one of them by chance when a match starts. Empty land always gets the main one, which is also what the editor shows:
+    // the level tells one of its parts to load for each result, and here every result points to the same part.
+    public static void OneWeather(ExportContext c)
+    {
+        string main = ((c.scene.features.TryGetValue("light", out var f) ? f as JObject : null)?["looks"] as JArray)?.FirstOrDefault(l => (bool?)l["main"] == true)?["id"]?.ToString(); if (main == null) return; var look = Am.GetEbxEntry(main); if (look == null) return;
+        string home = c.scene.level.Substring(0, c.scene.level.LastIndexOf('/') + 1); EbxAssetEntry Part(object o) => Am.GetEbxEntry((string)((dynamic)o).BundleName);
+        bool Has(EbxAssetEntry part) => part != null && (part.EnumerateDependencies().Contains(look.Guid) || part.EnumerateDependencies().Select(d => Am.GetEbxEntry(d)).Any(e => e != null && e.Type == "LayerData" && e.EnumerateDependencies().Contains(look.Guid)));
+        foreach (var e in Am.EnumerateEbx("SubWorldData").Concat(Am.EnumerateEbx("LevelData")).Where(e => e.Name.StartsWith(home, StringComparison.OrdinalIgnoreCase) && e.Name.LastIndexOf('/') == home.Length - 1).ToList())
+        {
+            dynamic root = Game.Load(e.Name).RootObject; var links = (IList)root.EventConnections; var chance = new List<int>(); var parts = new Dictionary<int, object>();
+            for (int i = 0; i < links.Count; i++) { dynamic l = links[i]; if (((PointerRef)l.Target).Type != PointerRefType.Internal || ((object)((PointerRef)l.Target).Internal).GetType().Name != "SubWorldReferenceObjectData" || Picker((PointerRef)l.Source) != "RandomMultiEventEntityData") continue; chance.Add(i); parts[i] = ((PointerRef)l.Target).Internal; }
+            if (parts.Values.Distinct().Count() < 2) continue; var right = parts.Where(p => Has(Part(p.Value))).Select(p => p.Key).ToList(); if (right.Count == 0) continue;
+            var asset = c.Open(e.Name); var ours = (IList)((dynamic)asset.RootObject).EventConnections; int at = c.IndexOf(asset, asset.RootObject);
+            foreach (int i in chance.Where(i => !ReferenceEquals(parts[i], parts[right[0]]))) { ((dynamic)ours[i]).Target = ((dynamic)ours[right[0]]).Target; c.Allow(e.Name, $"{at}.EventConnections[{i}].Target"); }
+            c.Note("always the same weather");
+        }
+        string Picker(PointerRef p)
+        {
+            if (p.Type == PointerRefType.Internal) return p.Internal.GetType().Name; if (p.Type != PointerRefType.External) return ""; var file = Am.GetEbxEntry(p.External.FileGuid); return file == null ? "" : Am.GetEbx(file, true).GetObject(p.External.ClassGuid)?.GetType().Name ?? "";
+        }
     }
 }

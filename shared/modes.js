@@ -15,6 +15,8 @@ export const MODES = {
   SpaceBattle: { name: 'Starfighter Assault', players: 24 },
   Mode7: { name: 'Hero Starfighters', players: 8 },
 };
+// Where a map can be chosen without a server, by the modes it has: "Arcade and Instant Action".
+export const offlinePlaces = (ids) => [...new Set(ids.map((id) => MODES[id]?.offline?.split(' > ')[0]).filter(Boolean))].sort().join(' and ');
 export const modeName = (id) => MODES[id]?.name ?? id;
 // In the order of the table, unknown ones last.
 export const sortModes = (ids) => { const order = Object.keys(MODES), at = (id) => { const i = order.indexOf(id); return i < 0 ? 99 : i; }; return [...new Set(ids)].sort((a, b) => at(a) - at(b) || a.localeCompare(b)); };

@@ -84,6 +84,24 @@ sealed partial class NewMaps
         return null;
     }
 
+    // Which game modes a part of a level is for. Parts that aren't here are for all of them.
+    static readonly (string part, string[] modes)[] ForModes =
+    {
+        ("FantasyBattle", new[] { "PlanetaryBattles" }), ("TeamDeathmatch", new[] { "Blast" }), ("HeroArena", new[] { "HeroesVersusVillains", "Mode6", "Blast" }), ("HeroesV", new[] { "HeroesVersusVillains", "Mode6", "Blast" }),
+        ("PlanetaryMissions", new[] { "PlanetaryMissions" }), ("Mode9", new[] { "Mode9", "ModeDefend" }), ("ModeDefend", new[] { "Mode9", "ModeDefend" }), ("Mode6", new[] { "Mode6" })
+    };
+
+    // Nobody sees the parts for modes that the new map doesn't offer. Without changes there, they stay the original level's, which keeps the mod small.
+    static void Drop(Edited edited, EbxAssetEntry level, List<string> modes)
+    {
+        string home = "win32/" + level.Name.Substring(0, level.Name.LastIndexOf('/') + 1); var idle = new HashSet<int>();
+        foreach (var b in Am.EnumerateBundles().Where(b => b.Name.StartsWith(home, StringComparison.OrdinalIgnoreCase))) { string part = b.Name.Substring(home.Length); if (ForModes.Any(m => part.StartsWith(m.part, StringComparison.OrdinalIgnoreCase) && !m.modes.Any(modes.Contains))) idle.Add(Am.GetBundleId(b)); }
+        if (idle.Count == 0) return; foreach (var e in Am.EnumerateEbx().Where(e => e.AddedBundles.Count > 0)) idle.ExceptWith(e.AddedBundles); // new objects went there
+        bool Idle(AssetEntry e) => e.Bundles.Count > 0 && e.Bundles.All(idle.Contains) && e.AddedBundles.Count == 0;
+        foreach (string n in edited.files.Keys.Where(n => Idle(Am.GetEbxEntry(n))).ToList()) { Am.RevertAsset(Am.GetEbxEntry(n)); edited.files.Remove(n); }
+        foreach (string n in edited.resources.Keys.Where(n => Idle(Am.GetResEntry(n))).ToList()) { Am.RevertAsset(Am.GetResEntry(n)); edited.resources.Remove(n); }
+    }
+
     void Make(Map map, Edited edited)
     {
         if (!Regex.IsMatch(map.path ?? "", "^[A-Za-z0-9_]+(/[A-Za-z0-9_]+)+$")) throw new Exception("The path of a new map can only have letters, numbers, _ and /.");
@@ -150,15 +168,15 @@ sealed partial class NewMaps
         var records = new Dictionary<Guid, (int owner, int mip)>(); foreach (var p in parts.Values) foreach (var x in Records(p.Home)) records[x.id] = (x.owner, x.mip);
         foreach (ResAssetEntry e in moved.OfType<ResAssetEntry>().ToList())
         {
-            string name = NewName(e.Name).ToLower(); byte[] raw = Game.ReadAll(Am.GetRes(e)); if (edited.resources.TryGetValue(e.Name, out var want) && !want.SequenceEqual(raw)) throw new Exception("A changed file was not kept: " + e.Name);
+            string name = NewName(e.Name).ToLower(); byte[] raw = Game.ReadAll(Am.GetRes(e)); if (edited.resources.TryGetValue(e.Name, out var want) && !Packing.Same(want, raw)) throw new Exception("A changed file was not kept: " + e.Name);
             if (!used.Add("res " + name)) throw new Exception("Two files of the new map would have the same name: " + name);
-            var made = Am.AddRes(name, (ResourceType)e.ResType, (byte[])(e.ModifiedEntry?.ResMeta ?? e.ResMeta).Clone(), raw, Into(e)); if (e.ResRid == 0) made.ResRid = 0; else moves.data[e.ResRid] = made.ResRid; // files found by name have number 0, like in the game
+            var made = Packing.AddRes(name, (ResourceType)e.ResType, (byte[])(e.ModifiedEntry?.ResMeta ?? e.ResMeta).Clone(), raw, Into(e)); if (e.ResRid == 0) made.ResRid = 0; else moves.data[e.ResRid] = made.ResRid; // files found by name have number 0, like in the game
             if (e.Name.ToLower().StartsWith(home)) moves.names[e.Name] = NewName(e.Name); m.Twins[made] = e; fresh["res " + name] = () => raw;
         }
         foreach (var e in moved.OfType<EbxAssetEntry>()) { string name = NewName(e.Name); if (!used.Add(name)) throw new Exception("Two files of the new map would have the same name: " + name); moves.files[e.Guid] = ModelAssets.Id("file " + name); moves.roots[(e.Guid, RootOf(Am.GetEbx(e, true)))] = ModelAssets.Id("root " + name); }
         foreach (var e in moved.OfType<ChunkAssetEntry>())
         {
-            var b = ModelAssets.Id("chunk " + map.path.ToLower() + e.Id).ToByteArray(); b[15] |= 1; var id = new Guid(b); byte[] raw = Game.ReadAll(Am.GetChunk(e)); if (!raw.SequenceEqual(edited.chunks[e.Id])) throw new Exception("A changed file was not kept.");
+            var b = ModelAssets.Id("chunk " + map.path.ToLower() + e.Id).ToByteArray(); b[15] |= 1; var id = new Guid(b); byte[] raw = Game.ReadAll(Am.GetChunk(e)); if (!Packing.Same(raw, edited.chunks[e.Id])) throw new Exception("A changed file was not kept.");
             Am.AddChunk(raw, id, null, Into(e)); var made = Am.GetChunkEntry(id); made.ModifiedEntry.H32 = Fnv1.HashString(NewName(users[e.Id].Single().Name).ToLower()); made.ModifiedEntry.FirstMip = records.TryGetValue(e.Id, out var note) ? note.mip : -1;
             moves.chunks[e.Id] = id; m.Twins[made] = e; fresh["chunk " + id] = () => raw;
         }
@@ -171,12 +189,12 @@ sealed partial class NewMaps
             if (gone.Count > 0 && e.Name.Equals(m.From.Name + "_networkregistry_win32", StringComparison.OrdinalIgnoreCase)) ((List<PointerRef>)((dynamic)asset.RootObject).Objects).RemoveAll(p => p.Type == PointerRefType.External && p.External.FileGuid == m.From.Guid && gone.Contains(p.External.ClassGuid));
             asset.Update(); byte[] was = Game.Bytes(asset); var oldRoot = RootOf(asset);
             moves.found.Clear(); moves.Apply(asset); foreach (var x in moves.found) back.names[x.Key] = x.Value; ModelAssets.Rename(asset, name); asset.Update(); byte[] now = Game.Bytes(asset);
-            var test = Read(now); back.Apply(test); ModelAssets.Rename(test, oldName, e.Guid, oldRoot); test.Update(); if (!Game.Bytes(test).SequenceEqual(was)) throw new Exception("A copy for the new map is not the same as the original: " + e.Name);
+            var test = Read(now); back.Apply(test); ModelAssets.Rename(test, oldName, e.Guid, oldRoot); test.Update(); if (!Packing.Same(Game.Bytes(test), was)) throw new Exception("A copy for the new map is not the same as the original: " + e.Name);
             Add(name, asset, Into(e)); m.Twins[Am.GetEbxEntry(name)] = e; if (e == m.From) m.Level = asset; else if (e.Name.Equals(m.From.Name + "_networkregistry_win32", StringComparison.OrdinalIgnoreCase)) m.Registry = asset;
         }
 
         // The original level gets its own files back. What was added to it goes to the new map only.
-        foreach (var e in moved) if (e.IsModified) Am.RevertAsset(e);
+        foreach (var e in moved) if (e.IsModified) { var others = e.AddedBundles.Where(b => made.Any(x => x != m && x.Parts.Any(p => p.Id == b))).ToList(); Am.RevertAsset(e); foreach (int b in others) e.AddToBundle(b); } // planets made before this one still load it
         Leave(edited, moved, m); foreach (var p in m.Parts) Fill(p, moved, records);
         Describe(m);
     }

@@ -2,6 +2,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { bareMaps, leftovers } from './shared/grounds.js';
 import { Project } from './shared/project.js';
 import { idOf, planetOf, newPlanet, checkTarget, forExport } from './shared/target.js';
 import { runCommands, describe, guide, ActionError } from './actions.mjs';
@@ -122,12 +123,13 @@ export function createGameMaps({ root, exportsDir, writeSafely, HttpError, run =
 
   // base "bare": starts from empty land, shaped by "land" (see shared/landscapes.js). target: where the mod puts it; empty land becomes a planet of its own by itself.
   async function createProject({ map, title, base, land, target }) {
-    if (base !== undefined && base !== null && base !== 'bare') throw new HttpError(400, '"base" is "bare" or missing.'); if (base === 'bare' && !map) map = (await maps()).maps.filter((m) => m.bare).map((m) => slug(m.level))[0] ?? (() => { throw new HttpError(409, 'There is no empty land to start from yet. Start from a map of the game instead.'); })();
+    if (base !== undefined && base !== null && base !== 'bare') throw new HttpError(400, '"base" is "bare" or missing.'); if (base === 'bare' && !map) map = bareMaps((await maps()).maps, true).map((m) => slug(m.level))[0] ?? (() => { throw new HttpError(409, 'There is no empty land to start from yet. Start from a map of the game instead.'); })();
     if (base === 'bare' && !map.endsWith(BARE)) map += BARE; const info = await find(map), folder = path.join(cache, map), scene = await readJson(path.join(folder, 'scene.json')); if (!scene || !await loaded(map)) throw new HttpError(409, 'Load this map from the game first.');
     const name = String(title ?? '').trim().slice(0, 60) || 'My map', first = slug(name) || 'map'; let pid = first; for (let n = 2; await exists(path.join(projects, pid)); n++) pid = `${first}-${n}`;
     const p = new Project({ level: info.level, game: scene.game, count: scene.objects.length, title: name, base: info.base }), files = path.join(projects, pid, 'files'), work = [];
     // The river of the map would run through the new land.
     if (info.base && scene.features?.water?.change) work.push({ do: 'water', remove: true });
+    const old = info.base ? leftovers(scene) : []; if (old.length) work.push({ do: 'remove', ids: old });
     if (land || info.base) work.push({ do: 'new land', ...land }); if (target || (info.base && info.play?.length)) work.push(target?.kind === 'replace' ? { do: 'target', replace: target.level } : { do: 'target', planet: target?.name ?? name, ...Object.fromEntries(['modes', 'menus', 'cover'].filter((k) => target?.[k] != null).map((k) => [k, target[k]])) });
     let raw = p, made = new Map(); if (work.length) { const out = await runCommands({ raw: JSON.parse(JSON.stringify(p)), folder, files, play: info.play ?? [], levels: (await maps()).maps.map((m) => m.level), taken: await taken(pid) }, work).catch(refused); raw = out.raw; made = out.files; }
     raw.revision = 1; await fs.mkdir(folderOf(pid), { recursive: true }); if (made.size) await fs.mkdir(files, { recursive: true }); for (const [f, data] of made) await writeSafely(path.join(files, f), data); await writeSafely(path.join(projects, pid, 'project.json'), JSON.stringify(raw)); return { id: pid };

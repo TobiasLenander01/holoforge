@@ -47,7 +47,7 @@ Holoforge looks in the places where the EA app, Steam (all of its library folder
 
 ## Good to know
 
-- Bots follow walking routes that are baked into the map. They don't know about objects you move, so keep main routes clear.
+- Bots keep to the walking routes of the original map. The routes follow the ground you shape, but don't know about objects you move or add, so keep main routes clear.
 - Your own models are walk-through or have a simple box as collision, not their exact shape.
 - Baked light stays as it is: soft light, reflections and far shadows do not follow your changes.
 - Mods that change the same map replace each other. Use one mod per map, or give your map a planet of its own.

@@ -77,7 +77,7 @@ sealed partial class Importer
         Visit(root, Mat.Identity, true, scene.name);
 
         Game.Progress(75, "Reading the ground");
-        ReadTerrain(home);
+        ReadTerrain(home, bundles);
         if (scene.objects.Count == 0) throw new Exception("This map has no objects the editor can read.");
 
         var context = new ImportContext { scene = scene, folder = folder, home = home, level = root, bundles = bundles, previews = textureIds, Preview = TextureOf, TextureFile = TextureFile }; int step = 0;
@@ -354,7 +354,7 @@ sealed partial class Importer
         return gone > n * 0.03 && there > n * 0.05 && gone + there > n * 0.7;
     }
 
-    void ReadTerrain(string home)
+    void ReadTerrain(string home, HashSet<int> bundles)
     {
         // Some maps keep nearly all scenery in a part that the game's modes switch on. Show such parts, or the map would look empty.
         var seen = scene.objects.Where(o => scene.items[o[2]].parts.Count > 0).GroupBy(o => scene.layers[o[1]].group).ToDictionary(g => g.Key, g => g.Count());
@@ -379,10 +379,11 @@ sealed partial class Importer
             try
             {
                 // Only maps of the campaign keep parts of the ground in other files.
-                var ground = new HeightTree(Game.ReadAll(Am.GetRes(res))); if (ground.nodes.Any(n => n.away)) throw new Exception("Parts of the ground are kept somewhere else.");
-                foreach (var (n, step) in new[] { (1025, 1f), (513, 16f) })
+                var ground = new HeightTree(Game.ReadAll(Am.GetRes(res))); if (ground.nodes.Any(n => n.away)) throw new Exception("Parts of the ground are kept somewhere else."); if (scene.bare) { ground.Close(); ground.Even(); } // Feature.Ground does the same when the mod is made
+                float mx = cx, mz = cz; int wide = 1025; if (scene.bare) (mx, mz, wide) = Reach(home, bundles, cx, cz);
+                foreach (var (n, step) in new[] { (wide, 1f), (513, 16f) })
                 {
-                    float x0 = (float)Math.Floor(cx - (n - 1) / 2 * step), z0 = (float)Math.Floor(cz - (n - 1) / 2 * step); var grid = Enumerable.Repeat(float.NaN, n * n).ToArray();
+                    float x0 = (float)Math.Floor((step > 1 ? cx : mx) - (n - 1) / 2 * step), z0 = (float)Math.Floor((step > 1 ? cz : mz) - (n - 1) / 2 * step); var grid = Enumerable.Repeat(float.NaN, n * n).ToArray();
                     Paint(ground, ground.root, grid, n, x0, z0, step);
                     scene.terrain.Add(new GridInfo { size = n, step = step, x = x0, z = z0, offset = (int)output.Position });
                     var raw = new byte[grid.Length * 4]; Buffer.BlockCopy(grid, 0, raw, 0, raw.Length); output.Write(raw, 0, raw.Length);
@@ -394,6 +395,16 @@ sealed partial class Importer
     }
 
     // Coarse squares first, then finer ones on top, until the ground is as detailed as the grid.
+    // The middle and size of the fine ground of bare land. It has to hold every place where players start, in all modes, and some land around them:
+    // new land only goes where the fine ground is, so a mode outside it would still be played on the old hills.
+    const int Around = 330, Widest = 2049; // Around: how far new land reaches, FULL + BAND in shared/landscapes.js
+    (float x, float z, int size) Reach(string home, HashSet<int> bundles, float cx, float cz)
+    {
+        var spots = GroundFeature.Spots(new ImportContext { scene = scene, folder = folder, home = home, bundles = bundles }); if (spots.Count == 0) return (cx, cz, 1025);
+        double x0 = spots.Min(s => s[0]), x1 = spots.Max(s => s[0]), z0 = spots.Min(s => s[2]), z1 = spots.Max(s => s[2]); int size = (int)Math.Ceiling(Math.Max(x1 - x0, z1 - z0) + 2 * Around); size += size % 2;
+        return ((float)Math.Round((x0 + x1) / 2), (float)Math.Round((z0 + z1) / 2), Math.Max(1025, Math.Min(Widest, size + 1)));
+    }
+
     static void Paint(HeightTree t, HeightTree.Node node, float[] grid, int n, float x0, float z0, float step)
     {
         float end = (n - 1) * step, spacing = t.Step(node); if (node.x1 <= node.x0 || node.x1 < x0 || node.x0 > x0 + end || node.z1 < z0 || node.z0 > z0 + end) return;

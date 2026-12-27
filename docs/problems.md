@@ -25,11 +25,15 @@ The game was updated? Load your map again when Holoforge asks for it.
 - **The planet is not in Arcade or Instant Action.** Export with **Show it in the offline menus too**. If another mod changes the menus as well, only one of the two counts. Put your mod last in the collection.
 - **Arcade or Instant Action behave oddly after you turned the mod off.** The game still remembers your planet. Turn the mod on again, choose one of the game's own places, then turn it off.
 - **"Can't become a planet of its own yet."** Not every map can. The list in **Create a new planet** shows only those that can.
-- **From scratch** is at first always a red desert. Around your land, the cliffs of the original map stay as the horizon.
+- **From scratch** starts on desert, snow or grass. Each takes its ground, sky and light from a map of the game, and the far landscape of that map stays as the horizon.
+- **New land has one kind of ground** all over: sand, snow or grass. Rock and roads of the old land are removed from it. A little of them can stay at the edge of the new land. Shadows far away are off, unless you choose **Draw while playing** in **Sky and light**.
+- **A planet with grass is not in Instant Action.** The map it is made from has no Supremacy and no missions, so only Arcade can offer it. Desert and snow are in both.
+- **Dark shadows or tufts of grass come and go on new grass land when you turn the camera.** A known fault of planets from scratch that is not solved yet.
+- **Ground is blurry until you come closer.** On new desert and grass land it can also stay blurry close by. That is not solved yet. The game draws sharp ground piece by piece, and only 1 piece per frame with **Texture quality** on low, 2 on medium and 4 on high or ultra. Bare land shows much more ground at once than a map full of buildings, so there it is easier to see. Set **Texture quality** to high or ultra in the game's video options.
 
 ## What can't be changed
 
-- **Walking routes of bots** are baked into the map.
+- **Walking routes of bots** go up and down with the ground, but their paths stay those of the original map. Bots don't know about new objects, or about slopes that became too steep.
 - **Soft light, reflections and far shadows** are baked too. The sun, sky, fog and colours can be changed.
 - **The colour of water** stays as it is.
 - **Collision of your own models** is a box or nothing.

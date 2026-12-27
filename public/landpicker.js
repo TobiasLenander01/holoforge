@@ -3,6 +3,7 @@ import { el, button, slider, muted } from './ui.js';
 import * as M from './math.js';
 import { LANDS, landOf, fieldOf, makeLand, SAMPLE, sampleBase } from '/shared/landscapes.js';
 import { baseFrom } from '/shared/groundtools.js';
+import { GROUNDS } from '/shared/grounds.js';
 
 const VS = `#version 300 es
 precision highp float; precision highp sampler2D; uniform sampler2D uH; uniform mat4 uVP; uniform vec4 uGrid; uniform vec2 uMid; uniform float uDot; layout(location=0) in vec3 aAt; out vec3 vPos; out vec3 vNormal; out float vDot;
@@ -11,11 +12,11 @@ void main(){ vDot=uDot; if(uDot>0.){ vPos=aAt; vNormal=vec3(0,1,0); gl_Position=
   int n=int(uGrid.w), c=gl_VertexID/6, k=gl_VertexID%6; ivec2 p=ivec2(c%(n-1),c/(n-1))+ivec2(k==2||k==3||k==5,k==1||k==4||k==5);
   vPos=vec3(uGrid.x+float(p.x)*uGrid.z,h(p),uGrid.y+float(p.y)*uGrid.z); vNormal=normalize(vec3(h(p-ivec2(1,0))-h(p+ivec2(1,0)),2.*uGrid.z,h(p-ivec2(0,1))-h(p+ivec2(0,1)))); gl_Position=uVP*vec4(vPos,1.); }`;
 const FS = `#version 300 es
-precision highp float; uniform vec2 uMid; uniform float uReach,uLevel; in vec3 vPos,vNormal; in float vDot; out vec4 o;
+precision highp float; uniform vec2 uMid; uniform float uReach,uLevel; uniform vec3 uFlat,uSteep; in vec3 vPos,vNormal; in float vDot; out vec4 o;
 void main(){ float r=length(vPos.xz-uMid)/uReach, a=1.-smoothstep(.9,1.,r); if(a<=0.)discard;
   if(vDot>0.){ float d=length(gl_PointCoord-.5)*2.; if(d>1.)discard; o=vec4(mix(vec3(1.,.79,.25),vec3(.1,.06,0.),smoothstep(.55,.85,d)),1.)*a; return; }
   vec3 n=normalize(vNormal); float steep=1.-n.y, sun=max(dot(n,normalize(vec3(-.78,.42,.46))),0.);
-  vec3 c=mix(vec3(.50,.29,.15),vec3(.24,.11,.07),smoothstep(.05,.3,steep)); c*=.9+.2*smoothstep(-40.,90.,vPos.y-uLevel); c*=vec3(.16,.19,.27)+vec3(1.9,1.65,1.3)*sun*sun; c=mix(c,vec3(.10,.13,.18),smoothstep(.5,1.,r)*.6); o=vec4(pow(c,vec3(1./2.2)),1.)*a; }`;
+  vec3 c=mix(uFlat,uSteep,smoothstep(.05,.3,steep)); c*=.9+.2*smoothstep(-40.,90.,vPos.y-uLevel); c*=vec3(.16,.19,.27)+vec3(1.9,1.65,1.3)*sun*sun; c=mix(c,vec3(.10,.13,.18),smoothstep(.5,1.,r)*.6); o=vec4(pow(c,vec3(1./2.2)),1.)*a; }`;
 
 // One graphics context draws every picture of land on the page, so there is never more than one.
 let shared = null;
@@ -25,10 +26,10 @@ function graphics() {
   const vao = gl.createVertexArray(), dots = gl.createBuffer(), tex = gl.createTexture(); return (shared = { canvas, gl, p, vao, dots, tex, u: (n) => gl.getUniformLocation(p, n) });
 }
 // view: { yaw, pitch }. spots: [[x, y, z], ...] shown as dots.
-function drawLand(target, { grid, level, mid, reach }, { yaw, pitch }, spots = []) {
+function drawLand(target, { grid, level, mid, reach }, { yaw, pitch }, spots = [], tint = GROUNDS[0].tint) {
   const g = graphics(), dpr = Math.min(2, window.devicePixelRatio || 1), w = Math.round(target.clientWidth * dpr), h = Math.round(target.clientHeight * dpr); if (!g || w < 2 || h < 2) return; const { gl, canvas, u } = g; if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; } if (target.width !== w || target.height !== h) { target.width = w; target.height = h; }
   const fov = 0.6, d = reach / Math.tan(fov / 2) * Math.max(0.8, 1.02 / Math.max(0.8, w / h)), f = M.forward(yaw, pitch), pos = [mid[0] - f[0] * d, level - f[1] * d, mid[1] - f[2] * d], vp = M.multiply(M.perspective(fov, w / h, d * 0.2, d * 3), M.lookDir(pos, yaw, pitch));
-  gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.useProgram(g.p); gl.bindVertexArray(g.vao); gl.uniformMatrix4fv(u('uVP'), false, vp); gl.uniform4f(u('uGrid'), grid.x0, grid.z0, grid.step, grid.n); gl.uniform2f(u('uMid'), ...mid); gl.uniform1f(u('uReach'), reach); gl.uniform1f(u('uLevel'), level); gl.uniform1f(u('uDot'), 0);
+  gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.useProgram(g.p); gl.bindVertexArray(g.vao); gl.uniformMatrix4fv(u('uVP'), false, vp); gl.uniform4f(u('uGrid'), grid.x0, grid.z0, grid.step, grid.n); gl.uniform2f(u('uMid'), ...mid); gl.uniform1f(u('uReach'), reach); gl.uniform1f(u('uLevel'), level); gl.uniform1f(u('uDot'), 0); gl.uniform3f(u('uFlat'), ...tint[0]); gl.uniform3f(u('uSteep'), ...tint[1]);
   gl.bindTexture(gl.TEXTURE_2D, g.tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, grid.n, grid.n, 0, gl.RED, gl.FLOAT, grid.heights); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST); gl.disableVertexAttribArray(0); gl.drawArrays(gl.TRIANGLES, 0, (grid.n - 1) ** 2 * 6);
   if (spots.length) { gl.bindBuffer(gl.ARRAY_BUFFER, g.dots); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(spots.flat()), gl.DYNAMIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0); gl.uniform1f(u('uDot'), 7 * dpr); gl.drawArrays(gl.POINTS, 0, spots.length); }
   const c = target.getContext('2d'); c.clearRect(0, 0, w, h); c.drawImage(canvas, 0, 0);
@@ -43,11 +44,11 @@ const heightOf = ({ x0, z0, step, n, heights }, x, z) => heights[Math.min(n - 1,
 
 // scene, floats: the map's scene.json and terrain.bin when it was read from the game already; otherwise a made-up place stands in.
 // Gives { root, land } where land always holds the present settings.
-export function landPicker({ scene = null, floats = null, land: first = null } = {}) {
+export function landPicker({ scene = null, floats = null, land: first = null, tint } = {}) {
   const place = scene && fieldOf(scene) ? { field: fieldOf(scene), base: baseFrom(scene.terrain, floats), lowest: scene.features.ground.lowest, highest: scene.features.ground.highest } : { field: fieldOf(SAMPLE), base: sampleBase, lowest: 0, highest: 1000 }, real = Boolean(scene && place.field.spots.length);
   let land = landOf(first ?? { kind: 'hills', seed: 1 + Math.floor(Math.random() * 1e6) }), picture = null, waiting = false; const view = { yaw: place.field.angle > 0.8 || place.field.angle < -0.8 ? 0.55 : 2.1, pitch: -0.5 };
   const canvas = el('canvas', { className: 'land-view', tabIndex: 0, title: 'Drag to turn it' }), controls = el('div', { className: 'land-controls' }), kinds = el('div', { className: 'land-kinds', role: 'radiogroup', ariaLabel: 'Kind of land' }), text = el('p', { className: 'muted' });
-  const paint = () => { if (!picture) return; drawLand(canvas, picture, view, real ? place.field.spots.map(([x, , z]) => [x, heightOf(picture.grid, x, z) + 5, z]) : []); };
+  const paint = () => { if (!picture) return; drawLand(canvas, picture, view, real ? place.field.spots.map(([x, , z]) => [x, heightOf(picture.grid, x, z) + 5, z]) : [], tint); };
   // At most once per picture on the screen, however fast a slider moves.
   const refresh = () => { if (waiting) return; waiting = true; requestAnimationFrame(() => { waiting = false; picture = pictureOf(place, land, 7); paint(); canvas.setAttribute('aria-label', `Picture of the land: ${LANDS[land.kind].name}, ${land.height} metres high`); }); };
   const set = (change) => { land = landOf({ ...land, ...change }); refresh(); };
@@ -65,6 +66,6 @@ export function landPicker({ scene = null, floats = null, land: first = null } =
   const root = el('div', { className: 'land-picker' }, el('div', { className: 'land-stage' }, canvas, button('Another one', () => set({ seed: 1 + Math.floor(Math.random() * 1e6) }), { ico: 'dice', title: 'Shuffles the hills and hollows, with the same settings' })),
     el('div', { className: 'land-side' }, kinds, text, controls, real && muted('Yellow dots: places where players start and fight.'))); mark(); sliders(); refresh();
   // Small pictures of each kind, one after the other so that nothing waits for them.
-  const list = [...kinds.children]; (function next() { const b = list.shift(); if (!b) return; setTimeout(() => { if (b.isConnected) drawLand(b.firstChild, pictureOf({ field: fieldOf(SAMPLE), base: sampleBase, lowest: 0, highest: 1000 }, landOf({ kind: b.dataset.kind, seed: 3 }), 16), { yaw: 0.55, pitch: -0.55 }); next(); }, 15); })();
+  const list = [...kinds.children]; (function next() { const b = list.shift(); if (!b) return; setTimeout(() => { if (b.isConnected) drawLand(b.firstChild, pictureOf({ field: fieldOf(SAMPLE), base: sampleBase, lowest: 0, highest: 1000 }, landOf({ kind: b.dataset.kind, seed: 3 }), 16), { yaw: 0.55, pitch: -0.55 }, [], tint); next(); }, 15); })();
   new ResizeObserver(paint).observe(canvas); return { root, get land() { return land; } };
 }

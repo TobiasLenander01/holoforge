@@ -4,7 +4,7 @@
 
 The start screen has two ways to begin:
 
-- **Create a new planet.** Choose **From scratch** for empty land: pick the kind of land, move the sliders until you like it, or press **Another one** for a new shape. Or choose **From a map of the game** to begin with a complete copy. Then give your planet a name.
+- **Create a new planet.** Choose **From scratch** for empty land: pick desert, snow or grass and the kind of land, move the sliders until you like it, or press **Another one** for a new shape. Or choose **From a map of the game** to begin with a complete copy. Then give your planet a name.
 - **Edit a map of the game.** Choose the map you want to change, and press **Use this map**.
 
 The first time, reading the place from the game takes about a minute. Your work is saved by itself, and shows up under **Continue** the next time.

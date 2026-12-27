@@ -35,6 +35,11 @@ sealed class ExportContext
     public readonly Scene scene; public readonly string folder;      // the loaded map
     public ExportContext(Exporter exporter, Scene scene, string folder, string projectFiles) { this.exporter = exporter; this.scene = scene; this.folder = folder; this.projectFiles = projectFiles; }
 
+    public bool Skip(string kind) => exporter.Skip(kind);
+
+    // Where an object of the map ends up, null when the user removed it.
+    public float[] Placed(int i) => exporter.Placed(i);
+
     // A file the user added to the project. Names only, never paths.
     public string UserFile(string name)
     {
@@ -48,6 +53,7 @@ sealed class ExportContext
     public void Allow(string file, string path) => exporter.Allow(file, path);
     public int IndexOf(EbxAsset asset, object o) { int i = 0; foreach (var x in asset.Objects) { if (ReferenceEquals(x, o)) return i; i++; } throw new Exception("Object not found."); }
     public void Res(string name, byte[] data, byte[] meta = null) => exporter.PutRes(name, data, meta);
+    public byte[] Changed(string res) => exporter.resources.TryGetValue(res, out var data) ? data : null; // what the mod has for it so far
     public void Chunk(Guid id, byte[] data) => exporter.PutChunk(id, data);
     public bool HasChunk(Guid id) => exporter.chunks.ContainsKey(id);
 

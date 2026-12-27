@@ -30,7 +30,7 @@ sealed class GroundChange
     }
 }
 
-sealed class HeightTree
+sealed partial class HeightTree
 {
     public sealed class Node
     {
@@ -38,6 +38,7 @@ sealed class HeightTree
         public float x0, y0, z0, x1, y1, z1;
     }
 
+    public readonly int End; // where the heights end and the paint of the ground starts
     public readonly byte[] d; public readonly int side, edge, pairDepth, occluderDepth, detailSide, patches; public readonly float tall; public readonly Node root; public readonly List<Node> nodes = new List<Node>(); int at;
     uint U() { at += 4; return BitConverter.ToUInt32(d, at - 4); }
     float F() { at += 4; return BitConverter.ToSingle(d, at - 4); }
@@ -49,7 +50,7 @@ sealed class HeightTree
         side = (int)U(); at += 12; tall = F(); at += 8 + 1 + 4; pairDepth = (int)U(); occluderDepth = (int)U(); detailSide = (int)U(); at += 4; patches = (int)U(); at += 4 + 8 + 8; edge = (int)U();
         if (side < 9 || side > 1025 || edge > 16 || Inner % (1 << pairDepth - 1) != 0 || Inner % (1 << occluderDepth - 1) != 0 || patches < 1 || Inner % patches != 0 || detailSide < patches) throw Unknown();
         pairBytes = Enumerable.Range(0, pairDepth).Sum(k => 4 << 2 * k); occluderBytes = Enumerable.Range(0, occluderDepth).Sum(k => 2 * ((1 << k) + 1) * ((1 << k) + 1));
-        root = Read(0); if (at != start + size) throw Unknown();
+        root = Read(0); if (at != start + size) throw Unknown(); End = at;
     }
 
     readonly int pairBytes, occluderBytes;
@@ -69,7 +70,7 @@ sealed class HeightTree
     // Returns how many samples could not go as far as asked, because the map has a lowest and highest possible ground.
     public int Apply(GroundChange change)
     {
-        if (nodes.Any(n => n.away)) throw new Exception("The ground of this map can't be changed."); clipped = 0; if (change.tiles.Count > 0) Apply(root, change); return clipped;
+        if (nodes.Any(n => n.away)) throw new Exception("The ground of this map can't be changed."); clipped = 0; Learn(); if (change.tiles.Count > 0) Apply(root, change); return clipped;
     }
     int clipped;
 
@@ -77,10 +78,12 @@ sealed class HeightTree
     void Put(int p, int v) { d[p] = (byte)v; d[p + 1] = (byte)(v >> 8); }
     int PairLevel(int k) { int p = 0; for (int i = 0; i < k; i++) p += 4 << 2 * i; return p; } // coarse first, each with a low and a high value
 
-    // A stored low/high pair follows the heights it was made from. Where the original pair was not exactly those heights, it only ever gets wider.
+    // A stored low/high pair follows the heights it was made from. Where it reached a little further than those, it still does, by as much and no more:
+    // a pair that also held the old ground would make the game think that this land can be seen from everywhere.
     void Move(int p, int low, int high, int newLow, int newHigh)
     {
-        int a = Get(p), b = Get(p + 2); Put(p, a == low ? newLow : Math.Max(0, Math.Min(newLow, Math.Min(a, a + newLow - low)))); Put(p + 2, b == high ? newHigh : Math.Min(65535, Math.Max(newHigh, Math.Max(b, b + newHigh - high))));
+        int a = Get(p), b = Get(p + 2); if (low > high) { Put(p, Math.Min(a, newLow)); Put(p + 2, Math.Max(b, newHigh)); return; }
+        Put(p, Math.Max(0, newLow - Math.Max(0, low - a))); Put(p + 2, Math.Min(65535, newHigh + Math.Max(0, b - high)));
     }
 
     (int, int) Range(byte[] f, Node n, int x0, int z0, int x1, int z1)
@@ -126,10 +129,12 @@ sealed class HeightTree
             int half = cells / 2, ox = i == 1 || i == 2 ? half : 0, oz = i > 1 ? half : 0, from = PairLevel(pairDepth - 2); if (pairDepth < 2) throw Unknown();
             for (int z = 0; z < half; z++) for (int x = 0; x < half; x++) { int s = from + 4 * (z * half + x), q = n.children[i].pairs + s; int lo = BitConverter.ToUInt16(before[i], s), hi = BitConverter.ToUInt16(before[i], s + 2), a = Get(q), b = Get(q + 2); if (a != lo || b != hi) Move(finest + 4 * ((oz + z) * cells + ox + x), lo, hi, a, b); }
         }
-        // Around holes a square can have ground where the smaller ones have none. Its own samples have to fit as well.
-        if (shifted != null) for (int z = edge; z < side - edge; z++) for (int x = edge; x < side - edge; x++) if (shifted[z * side + x] != 0)
+        // Its own samples, also those on the border of two patches, have to stay inside the values as well, as they were before.
+        if (shifted != null) for (int z = 0; z < cells; z++) for (int x = 0; x < cells; x++)
         {
-            int v = Get(n.data + 2 * (z * side + x)), size = Inner / cells, p = finest + 4 * (Math.Min(cells - 1, (z - edge) / size) * cells + Math.Min(cells - 1, (x - edge) / size)); if (v < Get(p)) Put(p, v); if (v > Get(p + 2)) Put(p + 2, v);
+            int size = Inner / cells, ax = edge + x * size, az = edge + z * size, i = 2 * (z * cells + x), p = finest + 2 * i, was0 = 65535, was1 = 0, a = 65535, b = 0;
+            for (int j = az; j <= az + size; j++) for (int q = ax; q <= ax + size; q++) { int v = Get(n.data + 2 * (j * side + q)), w = v - shifted[j * side + q]; if (v == 0) continue; was0 = Math.Min(was0, w); was1 = Math.Max(was1, w); a = Math.Min(a, v); b = Math.Max(b, v); }
+            if (b == 0) continue; if (OldPair(pairDepth - 1, i) <= was0 && a < Get(p)) Put(p, a); if (OldPair(pairDepth - 1, i + 1) >= was1 && b > Get(p + 2)) Put(p + 2, b);
         }
         for (int k = pairDepth - 2; k >= 0; k--) for (int z = 0; z < 1 << k; z++) for (int x = 0; x < 1 << k; x++)
         {
@@ -142,26 +147,67 @@ sealed class HeightTree
     // The box around a square ends at its lowest and highest sample.
     void Height(Node n, int p, int was, int now)
     {
-        if (was == now) return; float y = BitConverter.ToSingle(d, p), unit = tall / 65535; bool top = p > n.box + 4; float moved = Math.Abs(y - was * unit) < unit ? now * unit : top ? Math.Max(now * unit, Math.Max(y, y + (now - was) * unit)) : Math.Min(now * unit, Math.Min(y, y + (now - was) * unit)); BitConverter.GetBytes(moved).CopyTo(d, p);
+        if (was == now) return; float y = BitConverter.ToSingle(d, p), unit = tall / 65535, more = y - was * unit; bool top = p > n.box + 4; if (top ? more < 0 : more > 0) more = 0; BitConverter.GetBytes(now * unit + more).CopyTo(d, p);
     }
 
-    // A rough version of the ground, a little below it, that the game uses to skip things hidden behind hills.
-    // Where the ground goes down it has to go down as well, or things would disappear. Where the ground goes up it can stay.
+    // A rough version of the ground, never above it, that the game uses to skip things hidden behind hills. It has to go down with the ground, or
+    // things would disappear, and should go up with it, or hills hide nothing and the game spends its time on ground that nobody sees.
+    // Two ways are safe for a whole square: move by the least that the ground around moved, or take the lowest ground around. The higher one hides more.
     void Occluders(Node n, int[] moved)
     {
         int p = n.occluder;
-        for (int k = 0; k < occluderDepth; k++) { int cells = 1 << k, cell = Inner / cells; for (int z = 0; z <= cells; z++) for (int x = 0; x <= cells; x++, p += 2) { int low = 0; for (int j = Math.Max(0, edge + (z - 1) * cell); j <= Math.Min(side - 1, edge + (z + 1) * cell); j++) for (int i = Math.Max(0, edge + (x - 1) * cell); i <= Math.Min(side - 1, edge + (x + 1) * cell); i++) low = Math.Min(low, moved[j * side + i]); if (low < 0) Put(p, Math.Max(0, Get(p) + low)); } }
+        for (int k = 0; k < occluderDepth; k++)
+        {
+            int cells = 1 << k, cell = Inner / cells, side1 = cells + 1; var follow = new int[side1 * side1]; var lowest = new int[side1 * side1]; long a = 0, b = 0; bool any = false;
+            for (int z = 0; z <= cells; z++) for (int x = 0; x <= cells; x++)
+            {
+                int by = int.MaxValue, low = int.MaxValue, i = z * side1 + x, old = Get(p + 2 * i);
+                for (int j = Math.Max(0, edge + (z - 1) * cell); j <= Math.Min(side - 1, edge + (z + 1) * cell); j++) for (int q = Math.Max(0, edge + (x - 1) * cell); q <= Math.Min(side - 1, edge + (x + 1) * cell); q++) { int m = moved[j * side + q]; by = Math.Min(by, m); any |= m != 0; low = Math.Min(low, Sample(n, q, j)); }
+                a += follow[i] = old == 0 ? 0 : Math.Max(0, Math.Min(65535, old + by)); b += lowest[i] = low;
+            }
+            if (any) { var best = b > a ? lowest : follow; for (int i = 0; i < best.Length; i++) Put(p + 2 * i, best[i]); } p += 2 * side1 * side1;
+        }
     }
 
-    // How uneven each patch is, 0 for flat ground to 255 for the most detail. New shapes always get full detail.
+    // How finely each patch is drawn: 0 for flat ground to 255. How much a map gives to how uneven a patch is differs from map to map and from size to size, so it is
+    // learned from the map: for each size and unevenness, more than nine in ten of its own patches have at most this value.
+    const int Bins = 24; readonly Dictionary<int, byte[]> learned = new Dictionary<int, byte[]>();
+    static int Bin(int off) => off <= 0 ? 0 : Math.Min(Bins - 1, 1 + (int)(Math.Log(off, 2) * 1.6));
+    int Uneven(Node n, int ax, int az, int cell) // how far the samples are from a flat patch between its corners, -1 with a hole
+    {
+        int a = Sample(n, ax, az), b = Sample(n, ax + cell, az), c = Sample(n, ax, az + cell), e = Sample(n, ax + cell, az + cell); float most = 0;
+        for (int j = 0; j <= cell; j++) for (int i = 0; i <= cell; i++) { int v = Sample(n, ax + i, az + j); if (v == 0) return -1; float u = i / (float)cell, w = j / (float)cell; most = Math.Max(most, Math.Abs(v - ((a * (1 - u) + b * u) * (1 - w) + (c * (1 - u) + e * u) * w))); }
+        return (int)Math.Round(most);
+    }
+    void Learn()
+    {
+        if (learned.Count > 0) return; int cell = Inner / patches, border = (detailSide - patches) / 2;
+        foreach (var level in nodes.Where(n => n.data >= 0).GroupBy(n => n.level))
+        {
+            var seen = new int[Bins, 256]; var count = new int[Bins]; foreach (var n in level) for (int z = 0; z < patches; z++) for (int x = 0; x < patches; x++) { int off = Uneven(n, edge + x * cell, edge + z * cell, cell); if (off < 0) continue; int b = Bin(off); seen[b, d[n.detail + (z + border) * detailSide + x + border]]++; count[b]++; }
+            var values = new byte[Bins]; int last = 0; for (int b = 0; b < Bins; b++) { if (count[b] >= 50) { int sum = 0, v = 0; while (v < 255 && (sum += seen[b, v]) < 0.9 * count[b]) v++; last = Math.Max(last, v); } values[b] = (byte)last; }
+            learned[level.Key] = values;
+        }
+    }
     void Detail(Node n, int[] moved)
     {
-        int cell = Inner / patches, border = (detailSide - patches) / 2;
+        int cell = Inner / patches, border = (detailSide - patches) / 2, last = side - 1 - cell; var values = learned[n.level];
         for (int z = 0; z < detailSide; z++) for (int x = 0; x < detailSide; x++)
         {
-            bool touched = false; int ax = edge + (x - border - 1) * cell, az = edge + (z - border - 1) * cell; for (int j = Math.Max(0, az); j <= Math.Min(side - 1, az + 3 * cell) && !touched; j++) for (int i = Math.Max(0, ax); i <= Math.Min(side - 1, ax + 3 * cell); i++) if (moved[j * side + i] != 0) { touched = true; break; }
-            if (touched) d[n.detail + z * detailSide + x] = 255;
+            int ax = Math.Max(0, Math.Min(last, edge + (x - border) * cell)), az = Math.Max(0, Math.Min(last, edge + (z - border) * cell)); bool touched = false; for (int j = az; j <= az + cell && !touched; j++) for (int i = ax; i <= ax + cell; i++) if (moved[j * side + i] != 0) { touched = true; break; }
+            if (!touched) continue; int off = Uneven(n, ax, az, cell); d[n.detail + z * detailSide + x] = off < 0 ? (byte)255 : values[Bin(off)];
         }
+    }
+
+    // For checks: patches whose samples are all inside the stored low/high values, square by square.
+    public IEnumerable<bool> Held(Node n)
+    {
+        int cells = 1 << pairDepth - 1, cell = Inner / cells, finest = n.pairs + PairLevel(pairDepth - 1); for (int z = 0; z < cells; z++) for (int x = 0; x < cells; x++) { var (lo, hi) = Range(d, n, edge + x * cell, edge + z * cell, edge + (x + 1) * cell, edge + (z + 1) * cell); int p = finest + 4 * (z * cells + x); yield return hi == 0 || Get(p) <= lo && Get(p + 2) >= hi; }
+    }
+    // Places where the rough ground sticks out above the real one by more than a step, at its own points.
+    public int Above(Node n)
+    {
+        int p = n.occluder, bad = 0; for (int k = 0; k < occluderDepth; k++) { int cells = 1 << k, cell = Inner / cells; for (int z = 0; z <= cells; z++) for (int x = 0; x <= cells; x++, p += 2) if (Get(p) > Sample(n, edge + x * cell, edge + z * cell) + 1) bad++; } return bad;
     }
 
     // The ground at a point, or null where there is none.
@@ -173,5 +219,10 @@ sealed class HeightTree
     }
 
     // The smallest square with heights at a point, or null.
-    public Node Finest(float x, float z) => nodes.Where(n => n.data >= 0 && x >= n.x0 && x <= n.x1 && z >= n.z0 && z <= n.z1).OrderByDescending(n => n.level).FirstOrDefault();
+    public Node Finest(float x, float z) => Finest(root, x, z);
+    static Node Finest(Node n, float x, float z)
+    {
+        if (n.x1 > n.x0 && !(x >= n.x0 && x <= n.x1 && z >= n.z0 && z <= n.z1)) return null; var best = n.data >= 0 && x >= n.x0 && x <= n.x1 && z >= n.z0 && z <= n.z1 ? n : null;
+        foreach (var k in n.children) { var f = Finest(k, x, z); if (f != null && (best == null || f.level > best.level)) best = f; } return best;
+    }
 }

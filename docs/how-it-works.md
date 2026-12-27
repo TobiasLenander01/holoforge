@@ -37,7 +37,17 @@ Reading the list of maps can take minutes the first time, longer than a browser 
 
 ## Planets of your own
 
-`maps.json` says for each map which game modes a new planet made from it can offer (`play`), and whether it can be used as empty land (`bare`). Empty land is read with `ModTool import ... bare` into a folder of its own, `<map>-bare`: the same map without its scenery.
+`maps.json` says for each map which game modes a new planet made from it can offer (`play`), and whether it can be used as empty land (`bare`). Empty land is read with `ModTool import ... bare` into a folder of its own, `<map>-bare`: the same map without its scenery. What still belongs to the old buildings goes too: objects in the map's own layers when the project is made (`leftovers` in `shared/grounds.js`), and what can't be seen, such as invisible walls, lamplight, indoor smoke and burning wrecks, when the mod is made (`Old` in `GroundFollow.cs`). Maps with two weathers let chance pick one at the start of a match; empty land always gets the main one (`OneWeather` in `Feature.Light.cs`). `GROUNDS` in the same `grounds.js` lists the maps that the wizard offers as desert, snow and grass.
+
+Next to the heights, each square of the ground stores three things made from them, and `HeightTree.cs` keeps them true to the new shape: the lowest and highest ground of each part, a rough copy that is never above the ground and hides what is behind hills, and how finely each patch is drawn. If the first two are too generous, the game spends its time on ground nobody sees, and the ground you do see stays blurry for longer. How finely a patch is drawn is learned from the map's own patches that are equally uneven.
+
+The game paints the ground around the camera into one big picture, and a number in the map's `VisualTerrain` file says how big: 4096 on 29 maps, 2048 on 10. Empty land shows more ground at once than a small picture has room for, so its maps get 4096 (`Room` in `Feature.Ground.cs`). This did not cure the blurry ground on desert land in the game: the cause is still open.
+
+The ground file holds two more trees after the heights: how strong each layer (sand, rock, gravel) is, and one colour picture over everything. Both were painted for the old land, so on new land `GroundPaint.cs` leaves only the bottom layer (on grass also one layer of near grass on top, because the bottom one is a picture for hills far away), and `GroundColour.cs` puts a soft average of the usual colours there. The layers that are seen together in one place must be a combination that map has a shader for. The combinations the map itself uses are the ones allowed; where clearing would need another one, a small spot gets its layers back. The other rules of the file are written at the top of `GroundPaint.cs`, and every export reads its result again and checks them. The stored far shadows of empty land are switched off, because they show the old hills and buildings.
+
+Holes in the ground of empty land are closed (`HeightTree.Holes.cs`), both when it is read and when the mod is made. A square of the ground has a byte that says whether it has holes; it is set for exactly those squares in all maps that were checked.
+
+`NewMap.Move.cs` gives a changed map its own copy of every file that is different, and of every file that refers to one of those, down to the level itself. Everything else is loaded from the original map. Each copy is turned back and compared with its original, byte for byte. So the original map stays as it was, and only menus and texts are changed files of the game.
 
 A project remembers `base` (`"bare"`, or nothing for the whole map) and `target`. Both go to `ModTool export`:
 
@@ -62,6 +72,8 @@ A mod that breaks one of these opens fine in Frosty, but crashes the game while 
 How to find the next one: the crash log of Kyber (`%APPDATA%\ArmchairDevelopers\Kyber\Logs`) shows the last bundle that was loaded and the registers. Look for a number from there inside the files the mod brings, compare with a mod that works, form a rule, and check it against *all* of the game's own files before adding it.
 
 ## Terrain
+
+When the ground changes, `GroundFollow.cs` moves what stands on it but has no model: spawn points, command posts, areas, cameras, effects. `NavMesh.cs` bends the walking routes of bots, without adding or removing any.
 
 `HeightTree.cs` reads the heights straight from the `TerrainStreamingTree` file: squares of samples in several sizes, the coarse ones covering the whole map. The low/high pairs beside them and the shapes used for hiding things have to follow every change. Campaign maps keep parts of the ground in other files; those are not supported.
 

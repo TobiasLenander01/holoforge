@@ -23,6 +23,7 @@ sealed class EditFile
     public Target target; public string about; // about: a text for the menus
     public string title, description;
     public List<Edit> edits = new List<Edit>(), copies = new List<Edit>();
+    public List<string> skip = new List<string>(), copy = new List<string>(); // for finding what the game trips over: kinds of changes to leave out, and files of the map the planet gets an unchanged copy of
     public string files; // folder with the files the user added
     public Dictionary<string, JToken> features = new Dictionary<string, JToken>();
 }
@@ -32,7 +33,7 @@ sealed class Exporter
     readonly Scene scene; readonly float[] original; readonly EditFile input; readonly string output;
     readonly Dictionary<string, EbxAsset> files = new Dictionary<string, EbxAsset>(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, HashSet<string>> allowed = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-    readonly Dictionary<string, byte[]> resources = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+    internal readonly Dictionary<string, byte[]> resources = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, byte[]> metas = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
     public readonly Dictionary<Guid, byte[]> chunks = new Dictionary<Guid, byte[]>(), addedChunks = new Dictionary<Guid, byte[]>();
     public readonly HashSet<string> addedEbx = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -61,24 +62,34 @@ sealed class Exporter
         if (!files.TryGetValue(file, out var a)) { files[file] = a = Game.Load(file); allowed[file] = new HashSet<string>(); }
         return a;
     }
+    Dictionary<int, EditFile.Edit> moved;
+    public float[] Placed(int i) { moved = moved ?? input.edits.ToDictionary(e => e.i); return !moved.TryGetValue(i, out var e) ? Original(i).V : e.remove ? null : e.m; }
     string Name(int i) => scene.items[scene.objects[i][2]].name;
     static bool Sound(float[] m) => m != null && m.Length == 12 && m.All(v => !float.IsNaN(v) && !float.IsInfinity(v) && Math.Abs(v) < 100000);
 
-    public void Run()
+    // Several planets in one mod: each edit file becomes one of them.
+    public static void Together(string folder, IEnumerable<string> edits, string output) { NewMaps all = null; foreach (string e in edits) { var x = new Exporter(folder, e, output); x.Run(all = all ?? new NewMaps { title = x.input.title, description = x.input.description }); } if (all == null) throw new Exception("There is no planet to make."); all.Finish(output); }
+    public bool Skip(string kind) => input.skip.Contains(kind);
+
+    public void Run(NewMaps into = null)
     {
-        string into = input.target?.kind; if (into != null && into != "new" && into != "replace") throw new Exception("This project was made with a newer version of the editor."); bool own = scene.bare || into == "new" || (into == "replace" && !scene.level.Equals(input.target.level, StringComparison.OrdinalIgnoreCase));
-        if (into == "new") scene.name = input.target.path?.Split('/').Last() ?? ""; // added files are named after the map they are for
+        string where = input.target?.kind; if (where != null && where != "new" && where != "replace") throw new Exception("This project was made with a newer version of the editor."); bool own = scene.bare || where == "new" || (where == "replace" && !scene.level.Equals(input.target.level, StringComparison.OrdinalIgnoreCase));
+        if (into != null && where != "new") throw new Exception("Only planets of their own can share a mod."); if (where == "new") scene.name = input.target.path?.Split('/').Last() ?? ""; // added files are named after the map they are for
         if (!own && input.edits.Count == 0 && input.copies.Count == 0 && input.features.Count == 0) throw new Exception("Nothing has been changed yet, so there is nothing to export.");
         foreach (var e in input.edits.Concat(input.copies)) if (e.i < 0 || e.i >= scene.objects.Count || (!e.remove && !Sound(e.m))) throw new Exception("The edit list is damaged.");
         Game.Progress(20, "Applying your changes");
         Edits(); Copies();
         var context = new ExportContext(this, scene, folder, input.files);
         foreach (var f in Feature.All) if (input.features.TryGetValue(f.Key, out var changes) && changes != null && changes.Type != JTokenType.Null) f.Export(context, changes);
+        // The stored far shadows show the hills and buildings that empty land no longer has.
+        if (scene.bare && !Skip("shadows") && ((input.features.TryGetValue("light", out var light) ? light as JObject : null)?["farShadows"] ?? "keep").ToString() == "keep") LightFeature.FarShadows(context, "off");
+        if (scene.bare && !Skip("weather")) LightFeature.OneWeather(context);
+        foreach (string n in input.copy) Open(n);
         foreach (var k in input.features.Keys) if (!Feature.All.Any(f => f.Key == k)) throw new Exception("This project uses a tool this version doesn't have: " + k);
 
         Game.Progress(70, "Checking the changes");
         foreach (var f in files) { f.Value.Update(); Compare(f.Key, Game.Load(f.Key), f.Value); Am.ModifyEbx(Am.GetEbxEntry(f.Key).Name, f.Value); }
-        foreach (var c in resources) Am.ModifyRes(c.Key, c.Value, metas.TryGetValue(c.Key, out var meta) ? meta : Am.GetResEntry(c.Key).ResMeta);
+        foreach (var c in resources) Packing.ModifyRes(c.Key, c.Value, metas.TryGetValue(c.Key, out var meta) ? meta : Am.GetResEntry(c.Key).ResMeta);
         foreach (var s in chunks) if (!Am.ModifyChunk(s.Key, s.Value)) throw new Exception("A game file could not be replaced.");
 
         Game.Progress(76, "Checking the rules of the game");
@@ -88,7 +99,7 @@ sealed class Exporter
         if (own)
         {
             var edited = new Edited { files = files, resources = resources, addedRes = addedRes, chunks = chunks, addedChunks = addedChunks, addedEbx = addedEbx, brought = brought.Keys };
-            Game.Progress(100, summary + NewMaps.Publish(input, scene, edited, output)); return;
+            Game.Progress(100, summary + NewMaps.Publish(input, scene, edited, output, into)); return;
         }
         Game.Progress(80, "Writing the mod");
         string temp = output + ".tmp"; Directory.CreateDirectory(Path.GetDirectoryName(output));
@@ -230,7 +241,7 @@ sealed class Exporter
                 if (!want.ContainsKey(key)) continue;
                 byte[] raw; using (var cas = new CasReader(new MemoryStream(reader.GetResourceData(r)))) raw = cas.Read();
                 if (r.Type == ModResourceType.Ebx) { EbxAsset back; using (var e = EbxReader.CreateReader(new MemoryStream(raw), App.FileSystem)) back = e.ReadAsset<EbxAsset>(); raw = Game.Bytes(back); }
-                if (!raw.SequenceEqual(want[key]())) throw new Exception("The mod does not match your changes: " + key);
+                if (!Packing.Same(raw, want[key]())) throw new Exception("The mod does not match your changes: " + key);
             }
             if (left.Count > 0) throw new Exception("The mod is missing " + left.First());
         }
