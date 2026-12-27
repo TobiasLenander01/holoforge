@@ -80,7 +80,13 @@ static class Game
 {
     sealed class Log : ILogger
     {
-        void ILogger.Log(string text, params object[] vars) { }
+        // Only speaks up while Frosty indexes the game: the first time, and after an update of the game. That takes minutes.
+        int last = -1;
+        void ILogger.Log(string text, params object[] vars)
+        {
+            if (text.StartsWith("Loading Data From")) Progress(2, "Preparing the game's files. Only the first time, this takes several minutes");
+            else if (text.StartsWith("Initial load - Indexing data") && vars.Length > 0 && vars[0] is int n && n != last) Progress(2, $"Preparing the game's files. Only the first time, this takes several minutes ({last = n}%)");
+        }
         public void LogWarning(string text, params object[] vars) { }
         public void LogError(string text, params object[] vars) => Console.Error.WriteLine(vars.Length > 0 ? string.Format(text, vars) : text);
     }
@@ -103,7 +109,7 @@ static class Game
         foreach (var s in ProfilesLibrary.Sources) App.FileSystem.AddSource(s.Path, s.SubDirs);
         App.FileSystem.Initialize(null);
         App.ResourceManager = new ResourceManager(App.FileSystem); App.ResourceManager.Initialize();
-        App.AssetManager = new AssetManager(App.FileSystem, App.ResourceManager); App.AssetManager.Initialize(true, null);
+        App.AssetManager = new AssetManager(App.FileSystem, App.ResourceManager); App.AssetManager.SetLogger(App.Logger); App.AssetManager.Initialize(true, null);
     }
 
     public static EbxAsset Load(string name) => Am.GetEbx(Am.GetEbxEntry(name) ?? throw new Exception("Not in the game: " + name), true);

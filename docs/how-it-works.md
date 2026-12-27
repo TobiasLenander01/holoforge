@@ -33,6 +33,8 @@ New files start as a copy of a simple one from the game. So everything this code
 
 Objects from other maps are not copied into the mod. The mod only lists which of the game's own files have to load with this map too.
 
+Reading the list of maps can take minutes the first time, longer than a browser waits for an answer. So requests that come too early get status 503 with the progress, and are sent again.
+
 ## Rules of the game's files
 
 A mod that breaks one of these opens fine in Frosty, but crashes the game while the map loads. The untouched game follows all of them. `GameRules.cs` stops the export if a mod does not.

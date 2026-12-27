@@ -26,7 +26,7 @@ function runTool(root, args, onLine) {
   });
 }
 
-export function createGameMaps({ root, exportsDir, writeSafely, HttpError, run = runTool, locate = search, pick = pickFolder }) {
+export function createGameMaps({ root, exportsDir, writeSafely, HttpError, run = runTool, locate = search, pick = pickFolder, patience = 1000 }) {
   const cache = path.join(root, 'cache'), projects = path.join(root, 'projects'), trash = path.join(root, 'deleted-projects'), mapsFile = path.join(cache, 'maps.json');
   let job = null, list = null, lastExport = null; const tasks = createTasks({ HttpError });
   const queues = new Map();
@@ -52,16 +52,21 @@ export function createGameMaps({ root, exportsDir, writeSafely, HttpError, run =
   }
   const view = () => job && { kind: job.kind, id: job.id, state: job.state, percent: job.percent, text: job.text, result: job.result, error: job.error };
 
-  let listing = null;
+  // The very first time, Frosty indexes the whole game, which takes minutes. Browsers and Node give up on a request long before that,
+  // so nobody waits for the list in one go: a request that comes too early gets status 503 with the progress, and asks again.
+  let listing = null, failure = null;
   async function maps() {
     if (list) return list;
     const saved = await readJson(mapsFile).catch(() => null); if (saved?.format === MAPS_FORMAT) return (list = saved);
+    if (failure) { const e = failure; failure = null; throw e; }
     listing ??= (async () => {
       const s = await folders(); await fs.mkdir(cache, { recursive: true });
       start('maps', null, (onLine) => run(root, ['maps', s.frosty, s.game, mapsFile], onLine)); await job.done;
-      if (job.error) throw new HttpError(500, job.error); return readJson(mapsFile);
-    })().finally(() => { listing = null; });
-    return (list = await listing);
+      if (job.error) throw new HttpError(500, job.error); return (list = await readJson(mapsFile));
+    })().catch((e) => (failure = e)).finally(() => { listing = null; });
+    let timer; const got = await Promise.race([listing, new Promise((r) => { timer = setTimeout(r, patience); })]); clearTimeout(timer); if (list) return list;
+    if (got instanceof Error) { failure = null; throw got; }
+    throw Object.assign(new HttpError(503, 'The maps are being read from the game. Try again in a moment.'), { waiting: { percent: job?.percent ?? 0, text: job?.text ?? 'Starting' } });
   }
   async function find(id) { const m = (await maps()).maps.find((x) => slug(x.level) === id); if (!m) throw new HttpError(404, 'That map is not in the game.'); return m; }
   // The first bytes of scene.json hold its format, so a list of maps needn't read whole files.

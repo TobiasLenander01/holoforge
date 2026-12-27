@@ -36,7 +36,7 @@ Holoforge only reads the game folder and never changes it. A mod changes the gam
    ```
    npm run build
    ```
-6. Press **Done** in the Folders window. The list of maps appears.
+6. Press **Done** in the Folders window. The first time, Frosty prepares the game's files, which takes several minutes. The page shows how far it is. Then the list of maps appears; from then on it is there at once.
 
 Then follow [your first mod](docs/first-mod.md).
 

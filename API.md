@@ -49,7 +49,7 @@ Answers are JSON on the output. Progress and errors go to the error output, and 
 
 ## HTTP
 
-The running editor listens on `http://localhost:4178`, for this computer only. Bodies and answers are JSON; errors are `{ "error": "..." }` with a status of 400 or higher. 428 means that a folder or the game tools are missing.
+The running editor listens on `http://localhost:4178`, for this computer only. Bodies and answers are JSON; errors are `{ "error": "..." }` with a status of 400 or higher. 428 means that a folder or the game tools are missing. 503 means that the maps are still being read from the game, with the progress in `waiting`: send the same request again after a moment. The first time takes several minutes.
 
 | Request | Does |
 |---|---|

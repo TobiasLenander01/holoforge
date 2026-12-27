@@ -64,9 +64,13 @@ export function show(title, content, buttons, { locked = false, wide = false } =
   });
 }
 
-export async function api(path, options = {}) {
+// waiting(progress) is called while the server still reads the list of maps (503); then the request is sent again.
+export async function api(path, { waiting, ...options } = {}) {
   let r; try { r = await fetch(`/api${path}`, options); } catch { throw Object.assign(new Error('Holoforge is not running. Start it again with "Start Holoforge". Your changes are still open here.'), { offline: true }); }
-  if (!r.ok) throw Object.assign(new Error((await r.json().catch(() => ({}))).error ?? 'The editor could not do that.'), { status: r.status });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({})); if (r.status === 503 && e.waiting) { waiting?.(e.waiting); await new Promise((ok) => setTimeout(ok, 300)); return api(path, { waiting, ...options }); }
+    throw Object.assign(new Error(e.error ?? 'The editor could not do that.'), { status: r.status });
+  }
   return options.raw ? r : r.json();
 }
 // Runs a task on the server and shows its progress.

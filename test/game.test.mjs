@@ -56,10 +56,10 @@ test('rotation shown as three angles can be read, set and turned around any axis
   const m = spun(flat, spinTo(flat, [90, 40, 0])); near2(spun(flat, spinTo(flat, anglesOf(m))), m, 1e-3); near(spun(flat, axisSpin([0, 1, 0], 0.4)), turned(flat, 0.4)); near(spun(I, axisSpin([0, 1, 0], Math.PI), [0, 0, 0]).slice(9), [-10, 20, -30]);
 });
 
-async function server(t, runTool) {
+async function server(t, runTool, more = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'holoforge-')), gameDir = path.join(dir, 'game'), exportsDir = path.join(dir, 'exports'); await fs.mkdir(gameDir, { recursive: true });
   await fs.writeFile(path.join(dir, 'starwarsbattlefrontii.exe'), ''); for (const f of ['FrostySdk.dll', 'FrostyCore.dll', 'Plugins/MeshSetPlugin.dll', 'Profiles/StarWarsIISDK.dll']) { await fs.mkdir(path.dirname(path.join(dir, f)), { recursive: true }); await fs.writeFile(path.join(dir, f), ''); } await fs.writeFile(path.join(gameDir, 'settings.json'), JSON.stringify({ game: dir, frosty: dir }));
-  const s = createEditorServer({ exportsDir, gameDir, runTool, locate: async () => null }); await new Promise((r) => s.listen(0, '127.0.0.1', r)); const port = s.address().port;
+  const s = createEditorServer({ exportsDir, gameDir, runTool, locate: async () => null, ...more }); await new Promise((r) => s.listen(0, '127.0.0.1', r)); const port = s.address().port;
   t.after(async () => { s.closeAllConnections(); await new Promise((r) => s.close(r)); await fs.rm(dir, { recursive: true, force: true }); });
   const call = async (p, method = 'GET', body, headers) => { const r = await fetch(`http://127.0.0.1:${port}/api${p}`, { method, body, headers }); return { status: r.status, data: await r.json().catch(() => null) }; };
   const finish = async () => { for (;;) { const { data } = await call('/job'); if (data.state !== 'running') return data; await new Promise((r) => setTimeout(r, 5)); } }; return { dir, gameDir, exportsDir, port, call, finish };
@@ -127,4 +127,12 @@ test('objects from other maps are saved apart from own models, and numbered afte
   const p = fresh(); p.setFeature('models', { models: [{ id: 'm1', name: 'Tower' }] }, 'Add'); const add = (v) => p.change('x', [[p.next++, { ...v, m: I }]]); add({ model: 'asset:Objects/Rock_01' }); add({ model: 'm1' }); add({ i: 4 });
   const raw = JSON.parse(JSON.stringify(p)); assert.deepEqual(raw.features.assets, { placed: [{ asset: 'Objects/Rock_01', m: I }] }); assert.equal(raw.features.models.placed.length, 1); assert.deepEqual(p.summary(), { moved: 0, removed: 0, copied: 1, models: 1, assets: 1 });
   const q = Project.parse(raw); assert.deepEqual([100, 101, 102].map((i) => q.state.get(i).model ?? 'copy'), ['copy', 'm1', 'asset:Objects/Rock_01']); assert.equal(q.features.assets, undefined); assert.equal(JSON.stringify(Project.parse(JSON.parse(JSON.stringify(q)))), JSON.stringify(q));
+});
+
+test('reading the maps may take minutes: requests get the progress instead of waiting, and a failure is told once', async (t) => {
+  let go, runs = 0; const state = {}, plain = fakeTool(state), tool = async (root, args, line) => { if (args[0] === 'maps') { runs++; line('PROGRESS 2 Preparing'); await new Promise((r) => { go = r; }); } return plain(root, args, line); };
+  const { call, finish } = await server(t, tool, { patience: 20 });
+  const early = await call('/maps'); assert.equal(early.status, 503); assert.deepEqual(early.data.waiting, { percent: 2, text: 'Preparing' }); assert.equal((await call('/projects')).status, 503); assert.equal(runs, 1);
+  state.fail = 'The game could not be read.'; go(); await finish(); const bad = await call('/maps'); assert.equal(bad.status, 500); assert.equal(bad.data.error, state.fail); assert.equal(runs, 1);
+  state.fail = null; assert.equal((await call('/maps')).status, 503); assert.equal(runs, 2); go(); await finish(); assert.equal((await call('/maps')).data.maps[0].id, MAP); assert.equal(runs, 2);
 });

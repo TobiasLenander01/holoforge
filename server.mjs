@@ -50,8 +50,8 @@ async function sendFile(req, res, file) {
   createReadStream(file, { start, end }).on('error', () => res.destroy()).pipe(res);
 }
 
-export function createEditorServer({ exportsDir = path.join(ROOT, 'exports'), gameDir = path.join(ROOT, 'game'), runTool, locate, pick } = {}) {
-  const game = createGameMaps({ root: gameDir, exportsDir, writeSafely, HttpError, run: runTool, locate, pick });
+export function createEditorServer({ exportsDir = path.join(ROOT, 'exports'), gameDir = path.join(ROOT, 'game'), runTool, locate, pick, patience } = {}) {
+  const game = createGameMaps({ root: gameDir, exportsDir, writeSafely, HttpError, run: runTool, locate, pick, patience });
 
   async function handle(req, res) {
     const local = `${req.socket.localPort}`, hosts = [`localhost:${local}`, `127.0.0.1:${local}`];
@@ -76,7 +76,7 @@ export function createEditorServer({ exportsDir = path.join(ROOT, 'exports'), ga
       if (status === 500) console.error(e);
       if (res.headersSent) return res.destroy();
       const message = e.status ? e.message : e.code === 'ENOSPC' ? 'The disk is full. Free some space and save again.' : 'The editor could not do that. Your open map is unaffected.';
-      res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: message }));
+      res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: message, waiting: e.waiting }));
     });
   });
 }

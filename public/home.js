@@ -20,7 +20,7 @@ function stars() {
 async function folders() { const was = JSON.stringify(await api('/folders')), now = await showFolders(); if (!now.game.path || !now.frosty.path || !now.tools || JSON.stringify(now) !== was || !maps.length) await refresh(false); }
 export async function refresh(ask = true) {
   $('home-note').textContent = maps.length ? '' : 'Reading the maps from your game…'; let m, p;
-  try { [m, p] = [await api('/maps'), await api('/projects')]; } catch (e) {
+  try { [m, p] = [await api('/maps', { waiting: ({ text }) => { $('home-note').textContent = `${text}…`; } }), await api('/projects')]; } catch (e) {
     if (e.status !== 428) throw e; $('home-note').textContent = `${e.message.split('. ')[0]}. Press "Folders" at the top to set it up.`; if (ask) await folders(); return;
   } maps = m.maps; projects = p.projects;
   planets ??= new Planets(m.pictures, await (await api('/maps/pictures.bin', { raw: true })).arrayBuffer());
