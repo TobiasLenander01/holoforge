@@ -18,7 +18,7 @@ static class Program
     static int Main(string[] args)
     {
         CultureInfo.DefaultThreadCurrentCulture = CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-        if (args.Length < 4) { Console.WriteLine("Usage:\n  ModTool maps   <frosty> <game> <out.json>\n  ModTool import <frosty> <game> <level name> <out folder>\n  ModTool export <frosty> <game> <imported folder> <edits.json> <out.fbmod>\n  ModTool feature <frosty> <game> <tool> <args...>"); return 2; }
+        if (args.Length < 4) { Console.WriteLine("Usage:\n  ModTool maps   <frosty> <game> <out.json>\n  ModTool import <frosty> <game> <level name> <out folder>\n  ModTool export <frosty> <game> <imported folder> <edits.json> <out.fbmod>\n  ModTool newmaps <frosty> <game> <plan.json> <out.fbmod>\n  ModTool feature <frosty> <game> <tool> <args...>"); return 2; }
         string frosty = Path.GetFullPath(args[1]);
         var rest = args.Skip(3).Select((a, i) => (args[0] == "import" && i == 0) || args[0] == "survey" || args[0] == "feature" ? a : Path.GetFullPath(a)).ToArray();
         AppDomain.CurrentDomain.AssemblyResolve += (s, e) =>
@@ -70,6 +70,7 @@ static class Program
         if (command == "maps") Maps.List(a[0]);
         else if (command == "import") new Importer(a[0], a[1]).Run();
         else if (command == "export") new Exporter(a[0], a[1], a[2]).Run();
+        else if (command == "newmaps") NewMaps.Run(a[0], a[1]);
         else if (command == "feature") (Feature.All.FirstOrDefault(f => f.Key == a[0]) ?? throw new Exception("Unknown tool: " + a[0])).Command(a.Skip(1).ToArray());
         else if (command == "survey") Survey(a[0]);
         else throw new Exception("Unknown command: " + command);

@@ -74,7 +74,7 @@ sealed class ModelAssets
 
     // ---- Files ----
 
-    static EbxAsset Copy(EbxAssetEntry from, string name)
+    public static EbxAsset Copy(EbxAssetEntry from, string name)
     {
         var a = Am.GetEbx(from, true); a.SetFileGuid(Id("file " + name)); dynamic root = a.RootObject; root.SetInstanceGuid(new AssetClassGuid(Id("root " + name), (int)root.GetInstanceGuid().InternalId)); root.Name = name; return a;
     }
