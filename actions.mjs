@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Project, moved, resized, spun, spinTo, anglesOf, sizeOf, turned, MAX_COPIES, isAsset, ASSET } from './shared/project.js';
 import { pairsOf, familyOf, copyable, pretty, EXTRA } from './shared/objects.js';
-import { Ground, baseFrom } from './shared/groundtools.js';
+import { Ground, baseFrom, fillHoles } from './shared/groundtools.js';
 import { shape, followers, putBackAll, isOriginal } from './shared/terrain.js';
 import { newLand, landOf, fieldOf, LANDS } from './shared/landscapes.js';
 import { newPlanet, planetOf } from './shared/target.js';
@@ -83,7 +83,7 @@ export class Workshop {
   // ---------- ground ----------
   async ground() {
     if (this.soil !== undefined) return this.soil; const g = this.scene.features?.ground; if (!this.scene.terrain?.length) return (this.soil = null);
-    const b = await fs.readFile(path.join(this.folder, 'terrain.bin')); this.soil = new Ground(baseFrom(this.scene.terrain, new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))), g ?? {});
+    const b = await fs.readFile(path.join(this.folder, 'terrain.bin')); const floats = new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); if (this.scene.bare) fillHoles(this.scene.terrain, floats); this.soil = new Ground(baseFrom(this.scene.terrain, floats), g ?? {});
     const saved = this.project.features.ground; if (saved) { const f = await fs.readFile(path.join(this.files, saved.file)); this.soil.load(f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength)); } return this.soil;
   }
   async height(x, z) { const h = (await this.ground())?.height(x, z); return Number.isFinite(h) ? h : null; }

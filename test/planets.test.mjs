@@ -1,7 +1,7 @@
 // New planets: the choice where a mod goes, new land, and starting from empty land over the server.
 import test from 'node:test'; import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs'; import path from 'node:path';
-import { Project } from '../shared/project.js'; import { Ground } from '../shared/groundtools.js';
+import { Project } from '../shared/project.js'; import { Ground, fillHoles, baseFrom } from '../shared/groundtools.js';
 import { planetId, newPlanet, checkTarget, forExport, pathOf } from '../shared/target.js'; import { MODES, sortModes } from '../shared/modes.js'; import { jpegSize } from '../shared/jpeg.js';
 import { LANDS, STEEP, landOf, fieldOf, makeLand, newLand, outside, SAMPLE, sampleBase } from '../shared/landscapes.js';
 import { SCENE_FORMAT } from '../gamemaps.mjs'; import { server } from './game.test.mjs'; import { world } from './actions.test.mjs';
@@ -48,6 +48,9 @@ test('land keeps to what the map allows, and to places that are known', () => {
   const alone = fieldOf({ terrain: [{ x: 0, z: 0, size: 1025, step: 1 }, { x: -4000, z: -4000, size: 513, step: 16 }], start: [29000, 0, 0] }); assert.deepEqual(alone.center.map(Math.round), [512, 512]); assert.ok(alone.box[0] >= 0 && alone.box[2] <= 1024); assert.equal(fieldOf({ terrain: [] }), null);
   assert.deepEqual(jpegSize(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 1, 0xff, 0xc0, 0, 17, 8, 4, 56, 7, 128, 3, 0])), { width: 1920, height: 1080 }); assert.equal(jpegSize(Uint8Array.from([1, 2, 3])), null);
 });
+test('holes of the map are closed with the height around them', () => {
+  const grids = [{ x: 0, z: 0, size: 5, step: 1, offset: 0 }, { x: -16, z: -16, size: 4, step: 16, offset: 100 }], f = new Float32Array(41).fill(20); f.fill(30, 25); f[12] = 0; f[13] = NaN; f[40] = 0; assert.ok(Number.isNaN(baseFrom(grids, f)(200, 200))); fillHoles(grids, f); assert.equal(f[12], 30); assert.equal(f[13], 30); assert.equal(f[0], 20); assert.ok(!(f[40] > 0));
+});
 
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 4, 56, 7, 128, 3, 0, 0, 0, 0]);
 test('commands make new land that carries objects, and choose where the mod goes', async (t) => {
@@ -64,7 +67,7 @@ const tool = (state) => async (root, args, line) => {
   if (args[0] === 'maps') return fs.writeFile(args[3], JSON.stringify({ format: 2, pictures: [], maps: [{ level: LEVEL, name: 'Test_01', title: 'THE TEST', planet: 'HOTH', modes: ['BLAST'], ...state.map }, { level: 'Levels/MP/Old_01/Old_01', name: 'Old_01', title: 'OLD', planet: 'ENDOR', modes: [] }] }));
   if (args[0] === 'import') {
     (state.imports ??= []).push(args.slice(3)); await fs.mkdir(args[4]); const n = args[5] === 'bare' ? 2 : 100, m = new Float32Array(n * 12), size = 601; for (let i = 0; i < n; i++) m.set([1, 0, 0, 0, 1, 0, 0, 0, 1, 290 + i, 50, 300], i * 12); await fs.writeFile(path.join(args[4], 'transforms.bin'), Buffer.from(m.buffer)); await fs.writeFile(path.join(args[4], 'terrain.bin'), Buffer.from(new Float32Array(size * size).fill(50).buffer));
-    return fs.writeFile(path.join(args[4], 'scene.json'), JSON.stringify({ format: SCENE_FORMAT, name: 'Test_01', level: LEVEL, game: 7, start: [300, 50, 300], terrain: [{ size, offset: 0, x: 0, z: 0, step: 1 }], nocopy: [], meshes: [], layers: [{ name: 'Art', on: true }], items: [{ name: 'O_Crate_01', copy: true, parts: [] }], features: { ground: { change: true, lowest: 0, highest: 200 } }, objects: Array(n).fill([0, 0, 0, 0, 0, -1]) }));
+    return fs.writeFile(path.join(args[4], 'scene.json'), JSON.stringify({ format: SCENE_FORMAT, name: 'Test_01', level: LEVEL, game: 7, start: [300, 50, 300], terrain: [{ size, offset: 0, x: 0, z: 0, step: 1 }], bare: args[5] === 'bare' || undefined, nocopy: [], meshes: [], layers: [{ name: 'Art', on: true }], items: [{ name: 'O_Crate_01', copy: true, parts: [] }], features: { ground: { change: true, lowest: 0, highest: 200 }, water: { change: true, bodies: [], move: { min: -50, max: 50, step: 0.1 } } }, objects: Array(n).fill([0, 0, 0, 0, 0, -1]) }));
   }
   state.sent = JSON.parse(await fs.readFile(args[4], 'utf8')); await fs.mkdir(path.dirname(args[5]), { recursive: true }); return fs.writeFile(args[5], 'mod');
 };
@@ -73,7 +76,7 @@ test('a planet from scratch: empty land is loaded, shaped, and exported as a pla
   assert.deepEqual(m.empty, { id: `${MAP}-bare`, loaded: false }); assert.deepEqual([old.play, old.bare, old.empty], [[], false, undefined]); assert.equal((await post('/projects', { base: 'bare' })).status, 409); assert.equal((await post('/maps/levels-mp-old-01-old-01-bare/load')).status, 404);
   await post(`/maps/${m.empty.id}/load`); assert.equal((await finish()).state, 'done'); assert.equal(state.imports[0].at(-1), 'bare'); assert.equal((await call('/maps')).data.maps[0].loaded, false); assert.equal((await call('/maps')).data.maps[0].empty.loaded, true); assert.equal((await post('/projects', { map: MAP })).status, 409);
   const bad = await post('/projects', { base: 'bare', land: { kind: 'sea' } }); assert.equal(bad.status, 422); assert.match(bad.data.error, /"kind"/); assert.equal((await call('/projects')).data.projects.length, 0);
-  const { id } = (await post('/projects', { base: 'bare', title: 'My planet', land: { kind: 'hills', height: 10, seed: 3 } })).data, at = `/projects/${id}`, open = (await call(at)).data; assert.equal(id, 'my-planet'); assert.equal(open.map, m.empty.id); assert.equal(open.loaded, true); assert.equal(open.project.base, 'bare'); assert.equal(open.project.count, 2); assert.equal(open.project.revision, 1); assert.equal(open.project.features.ground.land.kind, 'hills'); assert.ok((await fs.stat(path.join(gameDir, 'projects', id, 'files', 'ground.bin'))).size > 9);
+  const { id } = (await post('/projects', { base: 'bare', title: 'My planet', land: { kind: 'hills', height: 10, seed: 3 } })).data, at = `/projects/${id}`, open = (await call(at)).data; assert.equal(id, 'my-planet'); assert.equal(open.map, m.empty.id); assert.equal(open.loaded, true); assert.equal(open.project.base, 'bare'); assert.equal(open.project.count, 2); assert.equal(open.project.revision, 1); assert.equal(open.project.features.ground.land.kind, 'hills'); assert.deepEqual(open.project.features.water, { hide: true }); assert.ok((await fs.stat(path.join(gameDir, 'projects', id, 'files', 'ground.bin'))).size > 9);
   assert.deepEqual(open.project.target, { kind: 'new', name: 'My planet', path: pathOf('My_planet'), modes: ['Blast', 'Mode9'], menus: true, cover: null }); const listed = (await call('/projects')).data.projects[0]; assert.equal(listed.map, m.empty.id); assert.equal(listed.target.name, 'My planet');
   // A second one with the same name is another planet.
   assert.equal((await call(`/projects/${(await post('/projects', { base: 'bare', title: 'My planet', target: { kind: 'new', menus: false } })).data.id}`)).data.project.target.path, pathOf('My_planet_2'));

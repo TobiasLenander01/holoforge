@@ -17,6 +17,11 @@ export function baseFrom(grids, floats) {
   };
 }
 
+// Holes were made for the buildings of a map. Empty land has none, so they get the height of the coarser ground around them.
+export function fillHoles(grids, floats) {
+  for (let i = 0; i < floats.length; i++) if (floats[i] === 0) floats[i] = NaN; const base = baseFrom(grids, floats); for (const g of grids) for (let z = 0, p = g.offset / 4; z < g.size; z++) for (let x = 0; x < g.size; x++, p++) if (!(floats[p] > 0)) { const h = base(g.x + x * g.step, g.z + z * g.step); if (h === h) floats[p] = h; } return floats;
+}
+
 // Soft edge of a brush: 1 in the middle, 0 at the rim. hardness 0..1 is how much of it is fully strong.
 export const falloff = (t, hardness = 0.3) => { if (t >= 1) return 0; if (t <= hardness) return 1; const s = (1 - t) / (1 - hardness); return s * s * (3 - 2 * s); };
 
