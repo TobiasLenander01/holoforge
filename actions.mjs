@@ -3,8 +3,12 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Project, moved, resized, spun, spinTo, anglesOf, sizeOf, turned, MAX_COPIES, isAsset, ASSET } from './shared/project.js';
 import { pairsOf, familyOf, copyable, pretty, EXTRA } from './shared/objects.js';
-import { Ground, baseFrom } from './shared/groundtools.js';
+import { Ground, baseFrom, fillHoles } from './shared/groundtools.js';
 import { shape, followers, putBackAll, isOriginal } from './shared/terrain.js';
+import { newLand, landOf, fieldOf, LANDS } from './shared/landscapes.js';
+import { newPlanet, planetOf } from './shared/target.js';
+import { MODES } from './shared/modes.js';
+import { jpegSize } from './shared/jpeg.js';
 import * as light from './shared/lightedit.js';
 import { readHdr, hdrToPixels } from './shared/hdr.js';
 import { lookValues, matchPicture, matchSun, pictureColors } from './shared/lightpreview.js';
@@ -16,6 +20,8 @@ import * as assets from './shared/assets.js';
 import { checkMovie } from './shared/webm.js';
 
 export class ActionError extends Error {}
+// Metres above the ground up to which objects belong to it when the whole land is new.
+const OVER = 12;
 const fail = (text) => { throw new ActionError(text); };
 const num = (v, name, min = -1e5, max = 1e5) => (typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max ? v : fail(`"${name}" needs a number from ${min} to ${max}.`));
 const nums = (v, n, name) => (Array.isArray(v) && v.length === n && v.every(Number.isFinite) ? v : fail(`"${name}" needs ${n} numbers in a list.`));
@@ -24,8 +30,9 @@ const round = (v, d = 3) => +v.toFixed(d), SONG = /\.(mp3|wav|flac|m4a)$/i, PICT
 // ---------- one open project ----------
 export class Workshop {
   // folder: the map's files. files: the project's own files.
-  static async open({ raw, folder, files, library }) {
-    const w = new Workshop(), scene = w.scene = JSON.parse(await fs.readFile(path.join(folder, 'scene.json'), 'utf8')); w.folder = folder; w.files = files; w.library = library; w.pending = new Map(); w.names = {}; w.notes = [];
+  // play, levels, taken: game modes this map can offer, all maps of the game, and ids that other planets have.
+  static async open({ raw, folder, files, library, play = [], levels = [], taken = [] }) {
+    const w = new Workshop(), scene = w.scene = JSON.parse(await fs.readFile(path.join(folder, 'scene.json'), 'utf8')); w.folder = folder; w.files = files; w.library = library; w.play = play; w.levels = levels; w.taken = taken; w.pending = new Map(); w.names = {}; w.notes = [];
     const t = await fs.readFile(path.join(folder, 'transforms.bin')); w.transforms = new Float32Array(t.buffer.slice(t.byteOffset, t.byteOffset + t.byteLength)); w.project = Project.parse(raw); w.nocopy = new Set((scene.nocopy ?? []).map(String));
     if (w.project.count !== scene.objects.length || w.project.game !== scene.game) fail('The game was updated since this project was made. Open it in the editor once.');
     if (w.project.oldMusic && scene.features?.music) { const { file, volume } = w.project.oldMusic, seconds = await w.seconds(file) ?? 0; w.project.features.music = { songs: { [file]: seconds }, fill: { file, seconds, mode: seconds ? 'continue' : 'restart', volume, cues: 'silent', modes: null }, ...migrateOldMusic(scene.features.music, w.project.oldMusic, seconds) }; w.project.oldMusic = null; }
@@ -76,11 +83,11 @@ export class Workshop {
   // ---------- ground ----------
   async ground() {
     if (this.soil !== undefined) return this.soil; const g = this.scene.features?.ground; if (!this.scene.terrain?.length) return (this.soil = null);
-    const b = await fs.readFile(path.join(this.folder, 'terrain.bin')); this.soil = new Ground(baseFrom(this.scene.terrain, new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))), g ?? {});
+    const b = await fs.readFile(path.join(this.folder, 'terrain.bin')); const floats = new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); if (this.scene.bare) fillHoles(this.scene.terrain, floats); this.soil = new Ground(baseFrom(this.scene.terrain, floats), g ?? {});
     const saved = this.project.features.ground; if (saved) { const f = await fs.readFile(path.join(this.files, saved.file)); this.soil.load(f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength)); } return this.soil;
   }
   async height(x, z) { const h = (await this.ground())?.height(x, z); return Number.isFinite(h) ? h : null; }
-  groundChanged() { if (this.soil.empty) { delete this.project.features.ground; this.pending.delete('ground.bin'); } else { this.pending.set('ground.bin', Buffer.from(this.soil.save())); this.project.features.ground = { file: 'ground.bin' }; } }
+  groundChanged(land = this.project.features.ground?.land) { if (this.soil.empty) { delete this.project.features.ground; this.pending.delete('ground.bin'); } else { this.pending.set('ground.bin', Buffer.from(this.soil.save())); this.project.features.ground = { file: 'ground.bin', ...(land ? { land } : {}) }; } }
 
   // ---------- files ----------
   // Takes over a file from this computer, or uses one the project already has.
@@ -153,7 +160,12 @@ export const COMMANDS = {
       if (c.follow !== false) { up = followers(g, change, w.standing()); const by = new Map(up); w.change(up.map((x) => x[0]), (m, id) => moved(m, 0, by.get(id), 0)); } w.groundChanged(); return { changed: true, moved: up.length };
     } },
   'original ground': { help: 'Puts the whole ground back as it was in the game.', args: {}, example: { do: 'original ground' },
-    async run(w) { const g = await w.ground(); if (!g || g.empty) return { changed: false }; const change = putBackAll(g); g.redo(change); const up = followers(g, change, w.standing(true)); w.project.change('api', up.map(([id, d]) => { const m = moved(w.matrix(id), 0, d, 0).map(Math.fround); return [id, id < w.count && isOriginal(m, w.original(id)) ? undefined : { ...w.project.state.get(id), m }]; })); w.groundChanged(); return { changed: true, moved: up.length }; } },
+    async run(w) { const g = await w.ground(); if (!g || g.empty) return { changed: false }; const change = putBackAll(g); g.redo(change); const up = followers(g, change, w.standing(true), w.project.features.ground?.land ? OVER : undefined); w.project.change('api', up.map(([id, d]) => { const m = moved(w.matrix(id), 0, d, 0).map(Math.fround); return [id, id < w.count && isOriginal(m, w.original(id)) ? undefined : { ...w.project.state.get(id), m }]; })); w.groundChanged(); return { changed: true, moved: up.length }; } },
+  'new land': { help: 'Replaces the ground of the whole playing field by new land. It runs smoothly into the land around it. The same seed gives the same land. Earlier changes of the ground go away.', args: { kind: Object.entries(LANDS).map(([k, l]) => `${k} (height ${l.height.slice(1).join(' to ')}, size ${l.size.slice(1).join(' to ')})`).join(', '), height: 'metres from low to high places', size: 'metres from one shape to the next', rough: 'small bumps, 0 to 1', seed: 'number, 1', follow: 'false: objects stay' }, example: { do: 'new land', kind: 'dunes', height: 8, size: 75, seed: 5 },
+    async run(w, c) {
+      const info = w.section('ground', 'ground'); if (!info.change) fail(`The ground of this map can't be changed: ${info.why}.`); const g = await w.ground() ?? fail('The ground of this map could not be read.'); let land; try { land = landOf(c); } catch (e) { fail(e.message); }
+      const change = newLand(g, w.scene, land); if (!change) return { changed: false, land }; let up = []; if (c.follow !== false) { up = followers(g, change, w.standing(), OVER); const by = new Map(up); w.change(up.map((x) => x[0]), (m, id) => moved(m, 0, by.get(id), 0)); } w.groundChanged(land); const f = fieldOf(w.scene); return { changed: true, land, moved: up.length, middle: f.center.map((v) => round(v, 1)) };
+    } },
   water: { help: 'Raises or lowers all water of the map, or removes it.', args: { level: 'metres from the original, -50 to 50', remove: 'true or false' }, example: { do: 'water', level: -1.5 },
     run(w, c) { const s = w.section('water', 'water'); if (!s.change) fail(`The water of this map can't be changed: ${s.why}.`); const now = { ...w.project.features.water }; if (c.level !== undefined) now.move = num(c.level, 'level', s.move.min, s.move.max); if (c.remove !== undefined) now.hide = Boolean(c.remove) || undefined; if (!now.move) delete now.move; if (!now.hide) delete now.hide; w.feature('water', Object.keys(now).length ? now : undefined); return { water: now }; } },
   light: { help: 'Changes sun, sky, fog and colours. Without "look" all weathers of the map change. Keys and ranges are in the description of the map. null in "set" puts a value back.', args: { mood: Object.keys(light.MOODS).join(', '), set: '{ key: value }', reset: 'true: back to the original first', look: 'name or id of one light', farShadows: 'keep, off or live (not tested)' }, example: { do: 'light', mood: 'evening', set: { sunTurn: 120, fogEnd: 3000 } },
@@ -197,6 +209,13 @@ export const COMMANDS = {
       const b = await w.book(), a = b.byName.get(String(c.asset).toLowerCase()) ?? fail(`The library has no "${c.asset}".`), { way, why, i: here } = w.way(a); if (!way) fail(`${a.name} can't be placed on this map: ${why}`); if (![2, 3].includes(c.at?.length)) fail('"at" needs [x, z] or [x, y, z].'); const x = num(c.at[0], 'at'), z = num(c.at.at(-1), 'at'), y = c.at.length === 3 ? num(c.at[1], 'at') : await w.height(x, z) ?? fail('There is no ground at that place. Give the height too: [x, y, z].');
       const model = assets.ASSET + a.name; if (here === undefined) w.room(model); else if (w.project.copies >= MAX_COPIES) fail(`A map can hold ${MAX_COPIES} copies.`); const id = w.project.next++, m = turned(resized([1, 0, 0, 0, 1, 0, 0, 0, 1, x, y, z], num(c.size ?? 1, 'size', 0.02, 500)), num(c.turn ?? 0, 'turn', -36000, 36000) * Math.PI / 180).map(Math.fround); w.project.put(id, here === undefined ? { model, m } : { i: here, m }); if (c.as) w.names[c.as] = [id]; return { ids: [id], count: 1 };
     } },
+  target: { help: 'Chooses where the mod puts this map: on a planet of its own ("planet"), or in place of a map of the game ("replace"). A planet keeps its id when you rename it, so a new version of the mod updates the same planet.', args: { planet: 'name in the game, up to 40 characters', modes: `list of game modes; missing: all that this map can offer. ${Object.entries(MODES).map(([k, m]) => `${k} (${m.name})`).join(', ')}`, menus: 'false: only on Kyber servers, not in the offline menus. Goes better with big mods such as Battlefront Plus', cover: 'full path of a JPG of 1920 x 1080 for the server list of Kyber; null: none, then export makes one from the map', replace: 'file name of a map of the game, or "original" for the one this project is based on' }, example: { do: 'target', planet: 'My planet', menus: true },
+    async run(w, c) {
+      const now = w.project.target; if (c.replace !== undefined ? c.planet !== undefined : c.planet === undefined && !planetOf(now)) fail('Say either "planet" with a name, or "replace" with a map.');
+      if (c.replace !== undefined) { const name = String(c.replace).toLowerCase(), level = name === 'original' ? w.scene.level : w.levels.find((l) => l.toLowerCase() === name || l.toLowerCase().split('/').at(-1) === name) ?? fail(`The game has no map "${c.replace}".`), own = planetOf(now); w.project.target = { kind: 'replace', level, ...(own ? { planet: own } : {}) }; return { target: w.project.target }; }
+      let cover = c.cover; if (cover) { cover = await w.file(cover, /\.(jpe?g)$/i, 'The cover'); const s = jpegSize(await w.read(cover)); if (s?.width !== 1920 || s.height !== 1080) fail('The cover needs to be a JPG of 1920 x 1080 pixels.'); }
+      try { w.project.target = newPlanet({ name: c.planet, modes: c.modes, menus: c.menus, cover }, { play: w.play, taken: w.taken, old: planetOf(now) }); } catch (e) { fail(e.message); } return { target: w.project.target };
+    } },
   title: { help: 'Names the project.', args: { title: 'up to 60 characters' }, example: { do: 'title', title: 'My night map' }, run(w, c) { const t = String(c.title ?? '').trim().slice(0, 60); if (!t) fail('"title" is empty.'); w.project.title = t; return { title: t }; } },
   original: { help: 'Puts one part of the map back as in the game.', args: { what: 'light, music, planet, water, textures or models' }, example: { do: 'original', what: 'music' },
     run(w, c) { if (!['light', 'music', 'planet', 'water', 'textures', 'models'].includes(c.what)) fail('"what" is light, music, planet, water, textures or models. For objects use restore, for the ground use original ground.'); if (c.what === 'models') for (const [id, v] of [...w.project.state]) if (v.model) w.project.put(id, undefined); w.feature(c.what, undefined); return {}; } },
@@ -216,9 +235,9 @@ export async function runCommands(source, commands) {
 // What a program needs to know about a map before changing it.
 export async function describe(source) {
   const w = await Workshop.open(source), { scene: s, project: p } = w, f = s.features ?? {}, main = f.light && light.mainLook(f.light);
-  return { title: p.title, level: s.level, units: 'metres; x and z lie flat, y is up; angles in degrees; colours are linear light', start: s.start.map((v) => round(v, 1)), objects: s.objects.length, changes: p.summary(), layers: s.layers.map((l) => ({ name: l.name, on: l.on, ...(l.locked ? { locked: true } : {}) })), changed: p.features,
+  return { title: p.title, level: s.level, base: p.base ?? undefined, target: p.target ?? undefined, play: w.play, units: 'metres; x and z lie flat, y is up; angles in degrees; colours are linear light', start: s.start.map((v) => round(v, 1)), objects: s.objects.length, changes: p.summary(), layers: s.layers.map((l) => ({ name: l.name, on: l.on, ...(l.locked ? { locked: true } : {}) })), changed: p.features,
     ground: f.ground && { change: f.ground.change, why: f.ground.why ?? undefined, best: f.ground.field, all: f.ground.all, lowest: f.ground.lowest, highest: f.ground.highest, textures: f.ground.textures, plants: f.ground.plants }, textures: f.textures && { count: f.textures.list.length, ground: (f.textures.ground ?? []).map((i) => f.textures.list[i].name) }, ownModels: f.models && { possible: f.models.possible, why: f.models.why ?? undefined, limits: f.models.limits }, water: f.water && { change: f.water.change, bodies: f.water.bodies.map((b) => ({ name: b.name, height: b.height, box: b.box })) },
     light: f.light && { looks: f.light.looks.map((l) => ({ id: l.id, name: l.name, kind: l.kind, main: l.main || undefined, otherMaps: l.shared, sky: l.sky && l.sky.replace })), values: main.values, settings: f.light.settings.map((x) => ({ key: x.key, label: `${x.group}: ${x.label}`, kind: x.kind, min: x.min, max: x.max, unit: x.unit ?? undefined })) },
     music: f.music && { modes: f.music.modes, groups: f.music.groups.map((g) => ({ ...g, tracks: f.music.tracks.filter((t) => t.group === g.id).map((t) => ({ id: t.id, name: t.name, seconds: round(t.seconds, 1) })) })) }, planet: f.planet && { name: f.planet.name, picture: Boolean(f.planet.texture), tint: f.planet.tint, atmosphere: f.planet.atmosphere, movie: Boolean(f.planet.movie), maps: f.planet.maps } };
 }
-export const guide = () => ({ about: 'Holoforge: change a Battlefront II map and export it as a mod. Commands run in order on a saved project; if one fails, nothing is changed. Object numbers below "count" belong to the game and never change; copies and own models are numbered again on every save, so find them again or name them with "as" inside one list.', commands: Object.fromEntries(Object.entries(COMMANDS).map(([k, c]) => [k, { help: c.help, args: c.args, example: c.example }])) });
+export const guide = () => ({ about: 'Holoforge: change a Battlefront II map and export it as a mod. Commands run in order on a saved project; if one fails, nothing is changed. Object numbers below "count" belong to the game and never change; copies and own models are numbered again on every save, so find them again or name them with "as" inside one list.', lands: LANDS, modes: MODES, commands: Object.fromEntries(Object.entries(COMMANDS).map(([k, c]) => [k, { help: c.help, args: c.args, example: c.example }])) });

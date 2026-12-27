@@ -38,13 +38,20 @@ const PICK = `#version 300 es
 precision highp float; in vec3 vPos; in vec2 vUv; flat in vec2 vInfo; uniform sampler2D uTex; uniform float uCut; layout(location=0) out uvec2 o;
 void main(){ if(uCut>.5&&texture(uTex,vUv).a<.4) discard; o=uvec2(uint(vInfo.x)+1u, floatBitsToUint(gl_FragCoord.z)); }`;
 const GROUND_VS = `#version 300 es
-precision highp float; precision highp sampler2D; uniform sampler2D uH; uniform vec3 uGrid; uniform int uN; uniform mat4 uVP; out vec3 vPos; flat out vec2 vInfo; out vec2 vUv;
-void main(){ ivec2 p=ivec2(gl_VertexID%uN,gl_VertexID/uN); vPos=vec3(uGrid.x+float(p.x)*uGrid.z,texelFetch(uH,p,0).r,uGrid.y+float(p.y)*uGrid.z); vInfo=vec2(-1.,0.); vUv=vec2(0.); gl_Position=uVP*vec4(vPos,1.); }`;
+precision highp float; precision highp sampler2D; uniform sampler2D uH,uOut; uniform vec3 uGrid,uOutGrid; uniform int uN; uniform mat4 uVP; out vec3 vPos; flat out vec2 vInfo; out vec2 vUv;
+// Points after the last one of the grid repeat its edge, at the height of the coarser grid around it. That closes the gap between the two.
+float around(vec2 at){ vec2 q=(at-uOutGrid.xy)/uOutGrid.z, f=fract(q); ivec2 i=ivec2(floor(q)), m=textureSize(uOut,0)-1; vec4 h=vec4(texelFetch(uOut,clamp(i,ivec2(0),m),0).r,texelFetch(uOut,clamp(i+ivec2(1,0),ivec2(0),m),0).r,texelFetch(uOut,clamp(i+ivec2(0,1),ivec2(0),m),0).r,texelFetch(uOut,clamp(i+1,ivec2(0),m),0).r); return mix(mix(h.x,h.y,f.x),mix(h.z,h.w,f.x),f.y); }
+void main(){ int id=gl_VertexID, e=id-uN*uN; if(e>=0){ int s=e/uN, t=e%uN; id=s==0?t:s==1?(uN-1)*uN+t:s==2?t*uN:t*uN+uN-1; } ivec2 p=ivec2(id%uN,id/uN); vPos=vec3(uGrid.x+float(p.x)*uGrid.z,texelFetch(uH,p,0).r,uGrid.y+float(p.y)*uGrid.z); if(e>=0){ float h=around(vPos.xz); if(h==h&&h>0.) vPos.y=h; } vInfo=vec2(-1.,0.); vUv=vec2(0.); gl_Position=uVP*vec4(vPos,1.); }`;
 
 const CUBE = [-1, -1, -1, 1, -1, -1, 1, 1, -1, -1, 1, -1, -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1];
 const CUBE_I = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5];
 // Models the game uses for light and sight calculations; players never see them.
 const HELPER = /^fx\/|enlighten|occluder|shadowmesh|shadowproxy|_collision/i, LEAFY = /tree|bush|leaf|leaves|foliage|flower|grass|ivy|vine|plant|fern|branch|hedge|decal/i;
+
+// The colour of the ground follows the names of its pictures: sand, snow, or green for everything else.
+function groundColour(scene) {
+  const names = scene.features?.ground?.textures ?? [], share = (r) => names.filter((n) => r.test(n)).length / names.length; if (share(/desert|geonosis|jakku|tatooine|moseisley/i) > 0.5) return /geonosis/i.test(scene.level) ? [0.3, 0.15, 0.08, 0] : [0.34, 0.24, 0.14, 0]; if (share(/snow|ice|hoth|crait|starkiller/i) > 0.5) return [0.5, 0.53, 0.58, 0]; return [0.17, 0.2, 0.1, 0];
+}
 
 export class GameRenderer {
   constructor(canvas) {
@@ -53,7 +60,7 @@ export class GameRenderer {
     if (!gl) throw new Error('This browser cannot show the 3D view. Open the editor in a current version of Chrome or Edge with hardware acceleration on.');
   }
 
-  setMap(data) { this.data = data; this.look = { ...LOOK }; this.brush = this.water = null; this.buildEntries(); this.init(); }
+  setMap(data) { this.data = data; this.soil = groundColour(data.scene); this.look = { ...LOOK }; this.brush = this.water = null; this.buildEntries(); this.init(); }
   setLook(look) { this.look = { ...LOOK, ...look }; }
 
   // One entry per visible model part, grouped by model so each model is drawn once with many positions.
@@ -130,11 +137,14 @@ export class GameRenderer {
     this.grids = (scene.terrain ?? []).map((g, k) => {
       const heights = terrain[k], n = g.size, tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, n, n, 0, gl.RED, gl.FLOAT, heights); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      const near = scene.terrain[0], end = near.x + (near.size - 1) * near.step, endZ = near.z + (near.size - 1) * near.step, idx = new Uint32Array((n - 1) * (n - 1) * 6); let q = 0;
+      const finer = scene.terrain.slice(0, k).map((f) => [f.x, f.z, f.x + (f.size - 1) * f.step, f.z + (f.size - 1) * f.step]), outer = scene.terrain[k + 1], idx = new Uint32Array(((n - 1) * (n - 1) + 4 * (n - 1)) * 6); let q = 0;
       for (let z = 0; z < n - 1; z++) for (let x = 0; x < n - 1; x++) {
         const a = z * n + x; if (Number.isNaN(heights[a] + heights[a + 1] + heights[a + n] + heights[a + n + 1])) continue;
-        const wx = g.x + x * g.step, wz = g.z + z * g.step; if (k > 0 && wx >= near.x && wx + g.step <= end && wz >= near.z && wz + g.step <= endZ) continue;
+        const wx = g.x + x * g.step, wz = g.z + z * g.step; if (finer.some((f) => wx >= f[0] && wx + g.step <= f[2] && wz >= f[1] && wz + g.step <= f[3])) continue;
         idx[q] = a; idx[q + 1] = a + n; idx[q + 2] = a + 1; idx[q + 3] = a + 1; idx[q + 4] = a + n; idx[q + 5] = a + n + 1; q += 6;
+      }
+      if (outer) for (let s = 0; s < 4; s++) for (let t = 0; t < n - 1; t++) {
+        const at = (i) => [i, (n - 1) * n + i, i * n, i * n + n - 1][s], a = at(t), b = at(t + 1), c = n * n + s * n + t; if (Number.isNaN(heights[a] + heights[b])) continue; idx.set([a, b, c, b, c + 1, c], q); q += 6;
       }
       const vao = gl.createVertexArray(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx.subarray(0, q), gl.STATIC_DRAW); gl.bindVertexArray(null);
       return { ...g, tex, vao, indices: q };
@@ -222,9 +232,9 @@ export class GameRenderer {
   }
 
   drawGround({ p, u }, vp, camera) {
-    const gl = this.gl; gl.useProgram(p); gl.uniformMatrix4fv(u.uVP, false, vp); this.light({ u }, camera); gl.uniform4fv(u.uTint ?? null, [0.17, 0.2, 0.1, 0]); gl.uniform1f(u.uCut ?? null, 0); gl.uniform1i(u.uTex ?? null, 0); gl.uniform1i(u.uH, 1);
+    const gl = this.gl; gl.useProgram(p); gl.uniformMatrix4fv(u.uVP, false, vp); this.light({ u }, camera); gl.uniform4fv(u.uTint ?? null, this.soil); gl.uniform1f(u.uCut ?? null, 0); gl.uniform1i(u.uTex ?? null, 0); gl.uniform1i(u.uH, 1); gl.uniform1i(u.uOut, 2);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.blank);
-    for (const g of this.grids) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, g.tex); gl.uniform3f(u.uGrid, g.x, g.z, g.step); gl.uniform1i(u.uN, g.size); gl.bindVertexArray(g.vao); gl.drawElements(gl.TRIANGLES, g.indices, gl.UNSIGNED_INT, 0); }
+    for (const [k, g] of this.grids.entries()) { const out = this.grids[k + 1] ?? g; gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, out.tex); gl.uniform3f(u.uOutGrid, out.x, out.z, out.step); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, g.tex); gl.uniform3f(u.uGrid, g.x, g.z, g.step); gl.uniform1i(u.uN, g.size); gl.bindVertexArray(g.vao); gl.drawElements(gl.TRIANGLES, g.indices, gl.UNSIGNED_INT, 0); }
     gl.activeTexture(gl.TEXTURE0);
   }
 

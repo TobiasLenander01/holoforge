@@ -8,6 +8,11 @@ import { Project, moved, resized, spun, sizeOf, MAX_COPIES, isAsset } from '/sha
 import { EXTRA, pretty, pairsOf, familyOf, copyable } from '/shared/objects.js';
 import { LIMIT as OWN } from '/shared/ownmodels.js';
 import { KINDS, shortName } from '/shared/assets.js';
+import { fillHoles } from '/shared/groundtools.js';
+import { fieldOf } from '/shared/landscapes.js';
+import { cleanName } from '/shared/target.js';
+import { drawGuide, guideOff } from './guide.js';
+import { exportWizard, putCover, picture as coverPicture } from './exporter.js';
 import tools from './tools.js';
 
 const canvas = $('view');
@@ -47,7 +52,7 @@ function change(label, changes, key) {
   if (changes.every(([id, v]) => had.get(id) && v?.m)) { for (const [id, v] of changes) renderer.moveObject(id, v.m); paint(); } else rebuild();
   touched(); return true;
 }
-function touched(redraw = true) { S.dirty = true; saveState('Saving…'); clearTimeout(saveTimer); saveTimer = setTimeout(save, 900); if (redraw) drawPanel(); drawBar(); }
+function touched(redraw = true) { S.dirty = true; saveState('Saving…'); clearTimeout(saveTimer); saveTimer = setTimeout(save, 900); if (redraw) drawPanel(); drawBar(); steps(); }
 function editable(ids, quiet = false) {
   const stuck = ids.filter(locked); if (stuck.length && !quiet) toast(`${pretty(nameOf(stuck[0]))} can't be changed: this part of the map uses a format the editor doesn't know yet.`, true); return ids.filter((id) => !stuck.includes(id));
 }
@@ -82,11 +87,14 @@ function lookAt(id) {
   for (const pitch of [-0.4, -0.9]) for (const turn of [0, 1, -1, 2, -2, 3, -3, 4]) { view(start + (turn * Math.PI) / 4, pitch); const hit = renderer.pick(S.camera, canvas.clientWidth / 2, canvas.clientHeight / 2, S.layers); if (hit && Math.hypot(...hit.point.map((v, k) => v - s.center[k])) < s.radius * 1.3 + 0.5) return; }
   view(start, -0.4);
 }
+// Where most of the map is, or the middle of the playing field when there is only land.
+const middle = (scene) => { const f = scene.bare && fieldOf(scene); return f ? [f.center[0], scene.start[1], f.center[1]] : scene.start; };
 // Look at the middle of the map from the lowest height where nothing is right in front of the camera.
-function openingView(x, y, z) {
+// wide: farther away and flatter, so that empty land shows its horizon.
+function openingView(x, y, z, wide = false) {
   const w = canvas.clientWidth, h = canvas.clientHeight; let best = null, most = -1;
   for (const up of [45, 80, 130, 200, 300]) for (let turn = 0; turn < 8; turn++) {
-    const yaw = (turn * Math.PI) / 4, f = M.forward(yaw, 0), d = up * 1.5, camera = { pos: [x - f[0] * d, y + up, z - f[2] * d], yaw, pitch: -0.5 }; let clear = 0;
+    const yaw = (turn * Math.PI) / 4, f = M.forward(yaw, 0), d = up * (wide ? 2.6 : 1.5), camera = { pos: [x - f[0] * d, y + up, z - f[2] * d], yaw, pitch: wide ? -0.26 : -0.5 }; let clear = 0;
     for (const [a, b] of [[0.5, 0.5], [0.2, 0.3], [0.8, 0.3], [0.2, 0.8], [0.8, 0.8], [0.5, 0.15]]) { const hit = renderer.pick(camera, w * a, h * b, S.layers); if (!hit ? b < 0.4 : Math.hypot(...hit.point.map((v, k) => v - camera.pos[k])) > up * 0.8) clear++; }
     if (clear > most) { most = clear; best = camera; } if (clear === 6) { S.camera = best; return; }
   }
@@ -107,25 +115,26 @@ async function save(force = false) {
 
 // ---------- opening ----------
 const loadMap = (map, name) => runJob(`Opening ${name}`, 'Holoforge is reading this map from the game. This happens once per map.', () => api(`/maps/${map}/load`, { method: 'POST' }));
-async function create(m) { if (!m.loaded) await loadMap(m.id, home.mapName(m)); const { id } = await api('/projects', { method: 'POST', body: JSON.stringify({ map: m.id, title: `My ${home.mapName(m)}` }) }); await openProject(id); }
+// shown: what the map is called while it is read. The rest goes to the server (see createProject in gamemaps.mjs).
+async function create({ loaded, shown, ...what }) { if (!loaded) await loadMap(what.map, shown); show(what.title, [muted(what.land ? 'Making your land…' : 'Making your project…')], [], { locked: true }); const { id } = await api('/projects', { method: 'POST', body: JSON.stringify(what) }).finally(() => $('dialog').close()); S.tool = null; await openProject(id); }
 async function openProject(id) {
-  const saved = await api(`/projects/${id}`), info = home.findMap(saved.map), name = info ? home.mapName(info) : 'your map'; if (!saved.loaded) await loadMap(saved.map, name);
-  $('home').hidden = true; $('editor').hidden = false; loading(`Opening ${name}…`); $('panel').replaceChildren();
+  const saved = await api(`/projects/${id}`), info = home.findMap(saved.map), name = saved.project.base === 'bare' ? 'the empty land' : info ? home.mapName(info) : 'your map'; if (!saved.loaded) await loadMap(saved.map, name);
+  $('home').hidden = true; $('editor').hidden = false; loading(`Opening ${saved.project.title}…`); $('panel').replaceChildren();
   try {
     const get = (f) => api(`/maps/${saved.map}/files/${f}`, { raw: true }), read = (f) => get(f).then((r) => r.arrayBuffer());
     const [scene, transforms, meshes, textures, ground] = await Promise.all([get('scene.json').then((r) => r.json()), ...['transforms.bin', 'meshes.bin', 'textures.bin', 'terrain.bin'].map(read)]);
     let project = Project.parse(saved.project); S.dirty = false;
     if (project.game !== scene.game || project.count !== scene.objects.length) {
       if (!await show('The game was updated', 'Battlefront II changed since you edited this map, so your object changes no longer fit. You can start over on the new version. Your old changes stay in the backups.', [{ label: 'Cancel', value: false }, { label: 'Start over', value: true, primary: true }])) throw new Error('The map was not opened.');
-      const next = new Project({ level: scene.level, game: scene.game, count: scene.objects.length, title: project.title }); next.revision = project.revision; next.features = project.features; delete next.features.ground; next.oldMusic = project.oldMusic; project = next; S.dirty = true;
+      const next = new Project({ level: scene.level, game: scene.game, count: scene.objects.length, title: project.title }); next.revision = project.revision; next.features = project.features; next.base = project.base; next.target = project.target; delete next.features.ground; next.oldMusic = project.oldMusic; project = next; S.dirty = true;
     }
     if (saved.notice) toast(saved.notice, true);
-    Object.assign(S, { id, map: saved.map, info, name, scene, transforms: new Float32Array(transforms), project, items: scene.items.slice(), nocopy: new Set(scene.nocopy.map(String)) }); S.selected.clear(); S.layers = [...scene.layers.map((l) => l.on), true];
+    if (scene.bare) fillHoles(scene.terrain, new Float32Array(ground)); Object.assign(S, { id, map: saved.map, info, name, scene, transforms: new Float32Array(transforms), project, items: scene.items.slice(), nocopy: new Set(scene.nocopy.map(String)) }); S.selected.clear(); S.layers = [...scene.layers.map((l) => l.on), true];
     S.pairs = pairsOf(scene, S.transforms); renderer.setMap({ scene: { ...scene, items: S.items }, meshes, textures, terrain: scene.terrain.map((g) => new Float32Array(ground, g.offset, g.size * g.size)) });
     for (const t of tools) await t.opened?.(ed);
-    rebuild(); const [x, y, z] = scene.start; openingView(x, renderer.groundAt(x, z) ?? y, z);
-    $('title').value = project.title; document.title = `${project.title} - Holoforge`; $('st-map').textContent = `${name} (${scene.name})`; history.replaceState(null, '', `#${id}`); saveState('All changes saved'); if (S.dirty) touched(false);
-    loading(''); useTool(S.tool ?? 'objects');
+    rebuild(); const [x, y, z] = middle(scene); openingView(x, renderer.groundAt(x, z) ?? y, z, scene.bare);
+    $('title').value = project.title; document.title = `${project.title} - Holoforge`; $('st-map').textContent = scene.bare ? `Empty land (${scene.name})` : `${name} (${scene.name})`; history.replaceState(null, '', `#${id}`); saveState('All changes saved'); if (S.dirty) touched(false);
+    loading(''); useTool(S.tool ?? (scene.bare ? 'terrain' : 'objects')); steps();
   } catch (e) { S.project = null; S.scene = null; await goHome(); throw e; }
 }
 // A program changed the saved project (see actions.mjs): takes over the new version as one step that can be undone.
@@ -133,20 +142,20 @@ async function adopt() {
   const id = S.id; if (!id || !S.project || S.dirty || S.saving || drag || hand || isBusy() || $('dialog').open || document.hidden) return; const r = await fetch(`/api/projects/${id}/revision`).then((x) => x.json()).catch(() => null); if (!r || r.revision == null || r.revision <= S.project.revision || S.dirty || S.saving || S.id !== id) return;
   const { project: raw } = await api(`/projects/${id}`), next = Project.parse(raw), p = S.project; if (S.id !== id || S.dirty) return; if (next.count !== p.count) return void location.reload();
   const changes = [...new Set([...p.state.keys(), ...next.state.keys()])].filter((i) => JSON.stringify(p.state.get(i)) !== JSON.stringify(next.state.get(i))).map((i) => [i, next.state.get(i)]), was = { ...p.features }, now = next.features, keys = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((k) => k !== 'ground');
-  const land = tools.find((t) => t.adopt), ground = await land?.adopt(ed, now.ground?.file), put = (f) => { const g = p.features.ground; p.features = { ...f }; delete p.features.ground; if (g) p.features.ground = g; for (const t of tools) for (const k of keys) t.changed?.(ed, k); };
-  p.record('Change from a program', (dir) => { put(dir === 'undo' ? was : now); ground?.(dir); }, changes); put(now); if (now.ground) p.features.ground = now.ground; else delete p.features.ground; p.next = Math.max(p.next, next.next); p.revision = next.revision; p.title = next.title; $('title').value = p.title; document.title = `${p.title} - Holoforge`;
+  const land = tools.find((t) => t.adopt), ground = await land?.adopt(ed, now.ground), put = (f) => { const g = p.features.ground; p.features = { ...f }; delete p.features.ground; if (g) p.features.ground = g; for (const t of tools) for (const k of keys) t.changed?.(ed, k); };
+  p.record('Change from a program', (dir) => { put(dir === 'undo' ? was : now); ground?.(dir); }, changes); put(now); if (now.ground) p.features.ground = now.ground; else delete p.features.ground; p.next = Math.max(p.next, next.next); p.revision = next.revision; p.title = next.title; p.target = next.target; $('title').value = p.title; document.title = `${p.title} - Holoforge`;
   for (const t of tools) await t.adopted?.(ed); rebuild(); drawPanel(true); drawBar(); toast('A program changed this map. Ctrl+Z undoes it.');
 }
 setInterval(() => { if (!task) adopt().catch(console.error); }, 2000);
 
 async function goHome() {
   if (S.project) { await save(); if (S.dirty) throw new Error('Your last changes could not be saved yet, so the map stays open.'); for (const t of tools) t.closed?.(ed); }
-  S.project = S.scene = S.id = null; S.selected.clear(); $('gizmo').replaceChildren(); $('editor').hidden = true; $('home').hidden = false; document.title = 'Holoforge'; history.replaceState(null, '', location.pathname); await home.refresh();
+  S.project = S.scene = S.id = null; S.selected.clear(); $('gizmo').replaceChildren(); $('guide').hidden = true; $('editor').hidden = true; $('home').hidden = false; document.title = 'Holoforge'; history.replaceState(null, '', location.pathname); await home.refresh();
 }
 
 // ---------- interface ----------
 const current = () => tools.find((t) => t.key === S.tool);
-function useTool(key) { const next = tools.find((t) => t.key === key && (!t.available || t.available(ed))) ?? tools[0]; if (S.tool !== next.key) current()?.leave?.(ed); S.tool = next.key; next.enter?.(ed); drawRail(); drawPanel(true); drawBar(); paint(); $('panel').scrollTop = 0; }
+function useTool(key) { const next = tools.find((t) => t.key === key && (!t.available || t.available(ed))) ?? tools[0]; if (S.tool !== next.key) current()?.leave?.(ed); S.tool = next.key; next.enter?.(ed); if (S.project) steps(); drawRail(); drawPanel(true); drawBar(); paint(); $('panel').scrollTop = 0; }
 function drawRail() { $('rail').replaceChildren(...tools.filter((t) => !t.available || t.available(ed)).map((t) => el('button', { className: t.key === S.tool ? 'on' : '', onclick: () => useTool(t.key) }, icon(t.ico), el('span', { textContent: t.label })))); }
 function drawPanel(force = false) {
   const p = $('panel'), a = document.activeElement; if (!S.project || ed.hold || (force !== true && p.contains(a) && (a.type === 'number' || a.type === 'range' || a.type === 'color' || a.type === 'search'))) return;
@@ -159,20 +168,20 @@ function drawBar() {
 }
 
 // Some tools finish their work only when it is needed, such as the loading screen movie.
-async function prepare() {
-  let bar = null, text = null; const progress = (p, t) => { if (!bar) { bar = el('progress', { max: 100 }); text = muted(t); show('Getting ready', [bar, text], [], { locked: true }); } bar.value = p; text.textContent = t; };
-  try { for (const t of tools) await t.prepare?.(ed, progress); } finally { if (bar) $('dialog').close(); }
+async function prepare(progress) { for (const t of tools) await t.prepare?.(ed, progress); }
+// A picture of the map as it is seen now, for the server list of Kyber.
+async function cover() {
+  const light = tools.find((t) => t.during), take = () => { const { style } = canvas, was = style.cssText, brush = renderer.brush; renderer.brush = null; try { return coverPicture((w, h) => { const dpr = Math.min(window.devicePixelRatio || 1, 1.5); Object.assign(style, { width: `${w / dpr}px`, height: `${h / dpr}px` }); renderer.draw(S.camera, S.layers, () => 0); return canvas; }); } finally { style.cssText = was; renderer.brush = brush; paint(); } };
+  return light && ed.scene('light') ? light.during(ed, take) : take();
 }
+const setTarget = (target) => { if (JSON.stringify(S.project.target) === JSON.stringify(target)) return; S.project.target = target; touched(false); };
 async function exportMod() {
-  await prepare();
-  await save(); if (S.dirty) throw new Error('Your changes could not be saved yet, so nothing was exported.');
-  let r; try { r = await runJob('Making your mod', 'Holoforge writes the mod, then opens it again to check it.', () => api(`/projects/${S.id}/export`, { method: 'POST' })); } catch (e) {
-    if (!/from the game again/.test(e.message)) throw e;
-    if (await show('Load the map again', 'The game or the editor was updated since you opened this map. Load it again, then export. Your changes are kept if the map itself is the same.', [{ label: 'Not now', value: false }, { label: 'Load again', value: true, primary: true }])) { const { id, map, name } = S; await loadMap(map, name); await openProject(id); } return;
-  }
-  const steps = el('ol', {}, ...['Copy the file into Kyber\'s mods folder. In Kyber, open Mods and click the folder icon.', 'If you export again later, replace the old file and restart Kyber.', 'Add the mod to a collection that holds nothing else.', `Host a private match on ${S.name} with that collection.`].map((t) => el('li', { textContent: t })));
-  await show('Your mod is ready', [r.summary + '.', el('p', {}, el('code', { textContent: r.file })), steps], [{ label: 'Show file', keep: guard(() => api('/reveal', { method: 'POST' })) }, { label: 'Done', value: null, primary: true }]);
+  const { S: { id, map, name } } = ed; await exportWizard(ed, { cover, setTarget, map: home.findMap(map), async make(progress) {
+    await prepare(progress); await save(); if (S.dirty) throw new Error('Your changes could not be saved yet, so nothing was exported.');
+    const r = await runJob(null, '', () => api(`/projects/${id}/export`, { method: 'POST' }), progress); steps('export'); return r;
+  }, async reload() { await loadMap(map, name); await openProject(id); } });
 }
+const steps = (made) => drawGuide(ed, exportMod, made);
 function help() {
   const rows = [['Hold right mouse', 'Look around'], ['W A S D, Q E', 'Fly, down and up. Shift is faster'], ['Mouse wheel', 'Fly toward the pointer'], ['Click, Shift+click', 'Select one, select more'], ['Alt+click', 'Select without its water or lights'], ['Drag an object', 'Move it along the ground'], ['1, 2, 3', 'Handles for moving, turning and resizing'], ['Arrow keys', 'Move 10 cm. Shift: 1 m'], ['Page Up, Page Down', 'Raise, lower'], ['[ and ]', 'Turn 15°. Shift: 1°'], ['Ctrl+D', 'Copy'], ['Delete', 'Remove'], ['F', 'Go to the selected object'], ['Ctrl+Z, Ctrl+Y', 'Undo, redo']];
   show('Controls', [el('dl', {}, ...rows.flatMap(([a, b]) => [el('dt', { textContent: a }), el('dd', { textContent: b })]))], [{ label: 'Close', value: null, primary: true }]);
@@ -182,7 +191,7 @@ async function sameBytes(answer, blob) { const [a, b] = await Promise.all([answe
 
 // What the tools may use.
 export const ed = {
-  hold: false, S, get renderer() { return renderer; }, paint, change, transform, spin, resize, reset, lift, remove, copy, putBack, drop, select, lookAt, family, pivot, rebuild, touched, useTool, drawPanel,
+  hold: false, S, get renderer() { return renderer; }, paint, change, transform, spin, resize, reset, lift, remove, copy, putBack, drop, select, lookAt, family, pivot, rebuild, touched, useTool, hasTool: (key) => { const t = tools.find((x) => x.key === key); return Boolean(t && (!t.available || t.available(ed))); }, drawPanel,
   count, row, itemOf, modelOf, matrixOf, baseOf, nameOf, pretty, layerOf, locked, canCopy, isExtra: (n) => EXTRA.test(n),
   scene: (key) => S.scene?.features?.[key] ?? null, get: (key) => S.project.features[key],
   // redraw: false while a slider is held, so the control under the pointer stays in place.
@@ -260,7 +269,7 @@ async function work() {
   const send = (what, body) => fetch(`/api/task/${task}/${what}`, { method: 'POST', body });
   try {
     const t = await api(`/task/${task}`); renderer = new GameRenderer(canvas); await openProject(location.hash.slice(1)); for (const x of tools) await x.ready?.();
-    if (t.kind === 'prepare') { await prepare(); await save(); if (S.dirty) throw new Error('The finished pictures could not be saved.'); return await send('done', 'ok'); }
+    if (t.kind === 'prepare') { await prepare(() => {}); const p = S.project.target; if (p?.kind === 'new' && !p.cover) setTarget({ ...p, cover: await putCover(ed, await cover()) }); await save(); if (S.dirty) throw new Error('The finished pictures could not be saved.'); return await send('done', 'ok'); }
     // The camera stands at "from" and looks at "to", or goes to an object.
     if (t.object !== undefined) lookAt(t.object); if (t.from) S.camera.pos = t.from.slice(); if (t.to) { const d = t.to.map((v, i) => v - S.camera.pos[i]), l = Math.hypot(...d) || 1; S.camera.yaw = Math.atan2(d[0], d[2]); S.camera.pitch = Math.asin(d[1] / l); }
     if (t.select) S.selected = new Set(t.select); if (t.gameLight) { S.tool = 'light'; const l = tools.find((x) => x.key === 'light'); await l.show?.(ed); }
@@ -275,9 +284,9 @@ canvas.addEventListener('webglcontextrestored', guard(async () => { if (S.scene)
 window.addEventListener('beforeunload', (e) => { if (S.dirty || S.saving) { save(); e.preventDefault(); } });
 window.addEventListener('error', (e) => { if (e.error) toast(`Something went wrong, but your changes are kept: ${e.message}`, true); });
 window.addEventListener('unhandledrejection', (e) => { console.error(e.reason); toast(`Something went wrong, but your changes are kept: ${e.reason?.message ?? e.reason}`, true); });
-$('bar-buttons').replaceChildren(Object.assign(button('Undo', () => step('undo'), { ico: 'undo', only: true, title: 'Undo (Ctrl+Z)' }), { id: 'btn-undo' }), Object.assign(button('Redo', () => step('redo'), { ico: 'redo', only: true, title: 'Redo (Ctrl+Y)' }), { id: 'btn-redo' }), button('Controls', help, { ico: 'help', only: true, title: 'Controls (H)' }), button('Export mod', guard(exportMod), { ico: 'export', cls: 'primary', title: 'Make a mod file for Kyber' }));
+$('bar-buttons').replaceChildren(Object.assign(button('Undo', () => step('undo'), { ico: 'undo', only: true, title: 'Undo (Ctrl+Z)' }), { id: 'btn-undo' }), Object.assign(button('Redo', () => step('redo'), { ico: 'redo', only: true, title: 'Redo (Ctrl+Y)' }), { id: 'btn-redo' }), Object.assign(button('Steps', () => { guideOff(ed, !$('guide').hidden); steps(); }, { ico: 'steps', only: true, title: 'Show or hide the steps' }), { id: 'btn-steps' }), button('Controls', help, { ico: 'help', only: true, title: 'Controls (H)' }), button('Export mod', guard(exportMod), { ico: 'export', cls: 'primary', title: 'Make a mod file for Kyber' }));
 $('btn-home').onclick = guard(goHome);
-$('title').onchange = (e) => { if (!S.project) return; S.project.title = e.target.value.trim() || `My ${S.name}`; e.target.value = S.project.title; document.title = `${S.project.title} - Holoforge`; touched(false); }; $('title').onkeydown = (e) => { if (e.key === 'Enter') e.target.blur(); };
+$('title').onchange = (e) => { if (!S.project) return; const p = S.project, was = p.title; p.title = e.target.value.trim() || was; e.target.value = p.title; if (p.target?.kind === 'new' && p.target.name === cleanName(was)) p.target = { ...p.target, name: cleanName(p.title) }; document.title = `${S.project.title} - Holoforge`; touched(false); }; $('title').onkeydown = (e) => { if (e.key === 'Enter') e.target.blur(); };
 
 if (task) work(); else guard(async () => {
   await home.start({ project: openProject, create }); try { renderer = new GameRenderer(canvas); } catch (e) { $('home-note').textContent = e.message; return; }

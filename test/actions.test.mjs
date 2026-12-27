@@ -7,7 +7,7 @@ import { pyramid, checker } from './models.test.mjs';
 const near = (a, b, e = 0.01) => assert.ok(Math.abs(a - b) <= e, `${a} is not ${b}`);
 
 // 200 x 200 m of flat ground at 10 m. Objects: a crate, a lamp with its light, a tree, a locked wall.
-async function world(t) {
+export async function world(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'holoforge-act-')), folder = path.join(dir, 'map'), files = path.join(dir, 'files'); await fs.mkdir(folder); await fs.mkdir(files); t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const spots = [[50, 10, 50], [60, 10, 50], [60, 10, 50], [80, 10, 80], [90, 10, 90]], names = ['O_NAB_CrateBig_01', 'PF_Lamp_Street_01', 'PF_Lamp_Street_01_nongroupable_autogen_gen3', 'O_NAT_Tree_01', 'O_Wall_01'];
   const scene = { name: 'Test_01', level: 'L', game: 7, start: [50, 10, 50], nocopy: [], layers: [{ name: 'Art', group: 'Art', on: true }, { name: 'Locked', group: 'Art', on: true, locked: true }], items: names.map((name) => ({ name, copy: true, parts: [{ mesh: 0, m: null }] })), meshes: [{ name: 'objects/crate_mesh', box: [-1, 0, -1, 1, 2, 1], sections: [] }], objects: spots.map((_, i) => [i === 4 ? 1 : 0, i === 4 ? 1 : 0, i, 0, 0, -1]), terrain: [{ size: 201, offset: 0, x: 0, z: 0, step: 1 }],
@@ -15,8 +15,8 @@ async function world(t) {
       textures: { parameters: ['_BaseColor'], maps: [], list: [{ name: 'x/T_Wall_CS', w: 64, h: 64, role: 'color', channels: 'CCCS', preview: 0, uses: 1 }, { name: 'x/T_Wall_NAM', w: 64, h: 64, role: 'normal', channels: 'NNA', preview: -1, uses: 1 }, { name: 'x/T_Array', w: 64, h: 64, role: 'detail', channels: '', preview: -1, uses: 1, why: 'it holds several pictures' }], meshes: [{ m: [[0, 0]] }] } } };
   await fs.writeFile(path.join(folder, 'scene.json'), JSON.stringify(scene)); await fs.writeFile(path.join(folder, 'transforms.bin'), Buffer.from(new Float32Array(spots.flatMap((p) => [1, 0, 0, 0, 1, 0, 0, 0, 1, ...p])).buffer)); await fs.writeFile(path.join(folder, 'terrain.bin'), Buffer.from(new Float32Array(201 * 201).fill(10).buffer));
   let raw = JSON.parse(JSON.stringify(new Project({ level: 'L', game: 7, count: 5, title: 'Test' })));
-  const run = async (...commands) => { const out = await runCommands({ raw, folder, files, library: path.join(dir, 'assets.json') }, commands); raw = JSON.parse(JSON.stringify(Project.parse(out.raw))); for (const [n, d] of out.files) await fs.writeFile(path.join(files, n), d); return out; };
-  return { dir, folder, files, run, get raw() { return raw; }, source: () => ({ raw, folder, files, library: path.join(dir, 'assets.json') }) };
+  const run2 = async (more, ...commands) => { const out = await runCommands({ raw, folder, files, library: path.join(dir, 'assets.json'), ...more }, commands); raw = JSON.parse(JSON.stringify(Project.parse(out.raw))); for (const [n, d] of out.files) await fs.writeFile(path.join(files, n), d); return out; }, run = (...commands) => run2({}, ...commands);
+  return { dir, folder, files, run, run2, get raw() { return raw; }, source: () => ({ raw, folder, files, library: path.join(dir, 'assets.json') }) };
 }
 const refuses = (w, text, ...c) => assert.rejects(w.run(...c), (e) => { assert.ok(e instanceof ActionError, e.stack); assert.match(e.message, text); return true; });
 

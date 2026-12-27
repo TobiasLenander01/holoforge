@@ -23,6 +23,7 @@ const PATHS = {
   play: 'M7 4l13 8-13 8z', stop: 'M6 6h12v12H6z', plus: 'M12 4v16M4 12h16', upload: 'M12 16V4M12 4L7 9M12 4l5 5M4 20h16', lock: 'M5 11h14v10H5zM8 11V7.500a4 4 0 0 1 8 0V11',
   folder: 'M3 6h6l2 2.500h10V19H3z',
   library: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 17.500h7M17.500 14v7',
+  dice: 'M4 4h16v16H4zM8.500 8.500h.01M15.500 8.500h.01M12 12h.01M8.500 15.500h.01M15.500 15.500h.01', camera: 'M3 7h4l2-3h6l2 3h4v13H3zM12 9.500a3.700 3.700 0 1 0 0 7.400 3.700 3.700 0 0 0 0-7.400z', steps: 'M10 6h11M10 12h11M10 18h11M3 6l1.500 1.500L7 5M3 12l1.500 1.500L7 11M3 18l1.500 1.500L7 17', next: 'M9 4l8 8-8 8',
   layers: 'M12 3l9 5-9 5-9-5zM3 12.500l9 5 9-5M3 16.500l9 5 9-5', magnet: 'M5 4v8a7 7 0 0 0 14 0V4h-4.500v8a2.500 2.500 0 0 1-5 0V4zM5 8h4.500M14.500 8H19', mute: 'M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6', check: 'M4 12.500l5 5L20 6.500', close: 'M5 5l14 14M19 5L5 19', focus: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
 };
 export function icon(name) {
@@ -51,6 +52,8 @@ export function slider(label, value, { min = 0, max = 1, step = 0.01, show = (v)
 export const check = (label, checked, onchange, title = '') => el('label', { className: 'check', title }, el('input', { type: 'checkbox', checked, onchange: (e) => onchange(e.target.checked) }), el('span', { textContent: label }));
 export const colour = (label, value, onInput, onDone, title = '') => el('label', { className: 'colour', title }, el('span', { textContent: label }), el('input', { type: 'color', value, oninput: (e) => onInput?.(e.target.value), onchange: (e) => onDone?.(e.target.value) }));
 export const muted = (text) => el('p', { className: 'muted', textContent: text });
+// Where you are in a task of several steps.
+export const stepper = (names, at) => el('ol', { className: 'stepper', ariaLabel: `Step ${at + 1} of ${names.length}` }, names.map((n, i) => { const li = el('li', { className: i < at ? 'done' : i === at ? 'on' : '' }, el('i', {}, i < at ? icon('check') : String(i + 1)), n); if (i === at) li.setAttribute('aria-current', 'step'); return li; }));
 export const group = (...kids) => el('div', { className: 'row' }, ...kids);
 
 export function toast(text, bad = false) { const t = el('div', { className: `toast${bad ? ' bad' : ''}`, textContent: text }); $('toasts').append(t); setTimeout(() => t.remove(), bad ? 9000 : 3500); while ($('toasts').children.length > 4) $('toasts').firstChild.remove(); }
@@ -59,7 +62,7 @@ export function show(title, content, buttons, { locked = false, wide = false } =
   const dialog = $('dialog');
   return new Promise((resolve) => {
     const row = el('div', { className: 'row end' }, ...buttons.map((b) => button(b.label, () => { if (b.keep) return b.keep(); dialog.close(); resolve(b.value); }, { cls: b.primary ? 'primary' : '' })));
-    dialog.className = wide ? 'wide' : ''; dialog.replaceChildren(el('h2', { textContent: title }), ...[].concat(content).map((c) => (typeof c === 'string' ? el('p', { textContent: c }) : c)), row);
+    dialog.className = wide ? 'wide' : ''; dialog.setAttribute('aria-label', title); dialog.replaceChildren(el('h2', { textContent: title }), ...[].concat(content).map((c) => (typeof c === 'string' ? el('p', { textContent: c }) : c)), row);
     dialog.oncancel = (e) => { if (locked) e.preventDefault(); else resolve(null); }; if (!dialog.open) dialog.showModal();
   });
 }
@@ -75,7 +78,8 @@ export async function api(path, { waiting, ...options } = {}) {
 }
 // Runs a task on the server and shows its progress.
 let busy = false; export const isBusy = () => busy;
-export async function runJob(title, note, begin) {
+// progress(percent, text): shows it somewhere else than in a window of its own.
+export async function runJob(title, note, begin, progress = null) {
   if (busy) throw new Error('The editor is still busy. Wait for it to finish.'); busy = true;
   const bar = el('progress', { max: 100, value: 0 }), text = muted('Starting');
   if (title) show(title, [note, bar, text], [], { locked: true });
@@ -83,7 +87,7 @@ export async function runJob(title, note, begin) {
     await begin(); let misses = 0;
     for (;;) {
       await new Promise((r) => setTimeout(r, 300)); let j; try { j = await api('/job'); misses = 0; } catch (e) { if (++misses > 5) throw e; continue; }
-      bar.value = j.percent; text.textContent = j.text; if (j.state === 'done') return j.result; if (j.state === 'failed') throw new Error(j.error); if (!j.state) throw new Error('The editor was restarted. Try again.');
+      bar.value = j.percent; text.textContent = j.text; progress?.(j.percent, j.text); if (j.state === 'done') return j.result; if (j.state === 'failed') throw new Error(j.error); if (!j.state) throw new Error('The editor was restarted. Try again.');
     }
   } finally { busy = false; if (title && $('dialog').open) $('dialog').close(); }
 }

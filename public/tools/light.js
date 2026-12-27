@@ -53,8 +53,11 @@ async function chooseSky(ed) {
 
 export default {
   key: 'light', label: 'Sky, light', ico: 'light', hint: 'Drag in the view to move the sun. Hold right mouse to look around.', available: (ed) => Boolean(ed.scene('light')?.looks?.length),
-  opened() { current = null; all = true; always = false; shownSky = ''; skyTex = null; for (const p of pictures.values()) URL.revokeObjectURL(p.url); pictures.clear(); },
+  // Empty land has little else to show its mood, so it always has the light of the game.
+  opened(ed) { current = null; all = true; always = Boolean(ed.S.scene.bare); shownSky = ''; skyTex = null; for (const p of pictures.values()) URL.revokeObjectURL(p.url); pictures.clear(); if (always) guard(apply)(ed); },
   show: apply,
+  // Calls draw() while the view shows the light of the game, whatever tool is open.
+  async during(ed, draw) { const was = always; always = true; try { await apply(ed); return draw(); } finally { always = was; await apply(ed); } },
   restored(ed) { shownSky = ''; skyTex = null; return apply(ed); }, enter: (ed) => guard(apply)(ed), leave(ed) { setTimeout(() => guard(apply)(ed)); }, changed(ed, key) { if (key === 'light') guard(apply)(ed); },
   // Dragging in the view moves the sun.
   down(ed, x, y) { const v = lookValues(look(ed), edited(ed.get('light'), look(ed))); held = v.sunTurn == null ? null : { x, y, turn: v.sunTurn, height: v.sunHeight, key: `sun${performance.now()}` }; },
