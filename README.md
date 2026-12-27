@@ -1,9 +1,10 @@
 # Holoforge
 
-A map editor for **STAR WARS Battlefront II (2017)**. It opens the game's own maps, lets you change them in your browser, and makes a mod for [Kyber](https://kyber.gg).
+A map editor for **STAR WARS Battlefront II (2017)**. Create a new planet from scratch, or change one of the game's own maps, in your browser. Holoforge makes a mod for [Kyber](https://kyber.gg) from it.
 
 ![The editor with a map open](docs/editor.jpg)
 
+- **New planets:** choose a kind of land (hills, dunes, a valley, mountains and more) or start from a map of the game. Your planet gets its own name and place in the game and replaces nothing.
 - **Objects:** move, turn, resize, copy and remove anything on the map.
 - **Library:** about 12,000 objects from every map of the game, with search, categories and pictures.
 - **Your own models:** bring in GLB or OBJ files.
@@ -49,14 +50,15 @@ Holoforge looks in the places where the EA app, Steam (all of its library folder
 - Bots follow walking routes that are baked into the map. They don't know about objects you move, so keep main routes clear.
 - Your own models are walk-through or have a simple box as collision, not their exact shape.
 - Baked light stays as it is: soft light, reflections and far shadows do not follow your changes.
-- Mods that add objects to the same map replace each other. Use one mod per map.
+- Mods that change the same map replace each other. Use one mod per map, or give your map a planet of its own.
+- To play a planet of your own together with big mods such as Battlefront Plus, switch off "Show it in the offline menus too" when you export.
 - Test on a private match before you share a mod.
 
 More in [known limits and problems](docs/problems.md).
 
 ## Documentation
 
-- [Your first mod](docs/first-mod.md): from picking a map to playing it in Kyber
+- [Your first mod](docs/first-mod.md): from an idea to playing it in Kyber
 - [Known limits and problems](docs/problems.md): what does not work, and what to do about crashes
 - [Holoforge for programs](API.md): command line, HTTP and Node
 - [How it works](docs/how-it-works.md): for developers, with what we learned about the game's files

@@ -10,8 +10,8 @@ browser page (public/)  <->  local server (server.mjs, gamemaps.mjs)  <->  ModTo
 
 | Where | What |
 |---|---|
-| `public/` | The page. `home.js` is the start screen, `setup.js` the Folders window, `editor.js` the editor, `gamerender.js` the 3D view (plain WebGL2), `tools/` one file per tool |
-| `shared/` | Rules used by the page and by programs. `project.js` is what a project holds, with undo |
+| `public/` | The page. `home.js` is the start screen with the steps to a new planet, `landpicker.js` the choice of land, `setup.js` the Folders window, `editor.js` the editor, `guide.js` the steps in it, `exporter.js` the steps to a mod, `gamerender.js` the 3D view (plain WebGL2), `tools/` one file per tool |
+| `shared/` | Rules used by the page and by programs. `project.js` is what a project holds, with undo; `target.js` where its mod goes; `landscapes.js` makes new land; `modes.js` names the game modes |
 | `server.mjs` | The web server. Answers only this computer |
 | `gamemaps.mjs` | Maps, projects, saving with backups, and running the game tools one job at a time |
 | `folders.mjs` | Finds the game and Frosty |
@@ -34,6 +34,17 @@ New files start as a copy of a simple one from the game. So everything this code
 Objects from other maps are not copied into the mod. The mod only lists which of the game's own files have to load with this map too.
 
 Reading the list of maps can take minutes the first time, longer than a browser waits for an answer. So requests that come too early get status 503 with the progress, and are sent again.
+
+## Planets of your own
+
+`maps.json` says for each map which game modes a new planet made from it can offer (`play`), and whether it can be used as empty land (`bare`). Empty land is read with `ModTool import ... bare` into a folder of its own, `<map>-bare`: the same map without its scenery.
+
+A project remembers `base` (`"bare"`, or nothing for the whole map) and `target`. Both go to `ModTool export`:
+
+- `{ "kind": "new", "name", "path", "modes", "menus", "cover" }`: a planet of its own. `path` is made from the first name and never changes after that, so a new version of the mod stays the same planet.
+- `{ "kind": "replace", "level" }`: a map of the game. Without a target, the map the project is based on is replaced.
+
+`landscapes.js` always gives the same land for the same settings. It works out the playing field from the places where players start (`features.ground.spots`), keeps that field walkable, and fades into the original ground at the edge. The result is stored like any other change of the ground, so undo, saving and the exporter need nothing special.
 
 ## Rules of the game's files
 

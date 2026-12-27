@@ -20,6 +20,13 @@ The game was updated? Load your map again when Holoforge asks for it.
 3. Take back the last thing you changed, and try again. Objects from the library are the most likely cause.
 4. Tell us in an issue: the map, what you changed, and the last lines of Kyber's log in `%APPDATA%\ArmchairDevelopers\Kyber\Logs`. Look through the log first and take out anything private.
 
+## Planets of your own
+
+- **The planet is not in Arcade or Instant Action.** Export with **Show it in the offline menus too**. If another mod changes the menus as well, only one of the two counts. Put your mod last in the collection.
+- **Arcade or Instant Action behave oddly after you turned the mod off.** The game still remembers your planet. Turn the mod on again, choose one of the game's own places, then turn it off.
+- **"Can't become a planet of its own yet."** Not every map can. The list in **Create a new planet** shows only those that can.
+- **From scratch** is at first always a red desert. Around your land, the cliffs of the original map stay as the horizon.
+
 ## What can't be changed
 
 - **Walking routes of bots** are baked into the map.
