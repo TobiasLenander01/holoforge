@@ -56,7 +56,7 @@ test('rotation shown as three angles can be read, set and turned around any axis
   const m = spun(flat, spinTo(flat, [90, 40, 0])); near2(spun(flat, spinTo(flat, anglesOf(m))), m, 1e-3); near(spun(flat, axisSpin([0, 1, 0], 0.4)), turned(flat, 0.4)); near(spun(I, axisSpin([0, 1, 0], Math.PI), [0, 0, 0]).slice(9), [-10, 20, -30]);
 });
 
-async function server(t, runTool, more = {}) {
+export async function server(t, runTool, more = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'holoforge-')), gameDir = path.join(dir, 'game'), exportsDir = path.join(dir, 'exports'); await fs.mkdir(gameDir, { recursive: true });
   await fs.writeFile(path.join(dir, 'starwarsbattlefrontii.exe'), ''); for (const f of ['FrostySdk.dll', 'FrostyCore.dll', 'Plugins/MeshSetPlugin.dll', 'Profiles/StarWarsIISDK.dll']) { await fs.mkdir(path.dirname(path.join(dir, f)), { recursive: true }); await fs.writeFile(path.join(dir, f), ''); } await fs.writeFile(path.join(gameDir, 'settings.json'), JSON.stringify({ game: dir, frosty: dir }));
   const s = createEditorServer({ exportsDir, gameDir, runTool, locate: async () => null, ...more }); await new Promise((r) => s.listen(0, '127.0.0.1', r)); const port = s.address().port;
@@ -67,7 +67,7 @@ async function server(t, runTool, more = {}) {
 const LEVEL = 'Levels/MP/Test_01/Test_01', MAP = 'levels-mp-test-01-test-01';
 const fakeTool = (state) => async (root, args, line) => {
   line('PROGRESS 50 Halfway'); if (state.fail) throw new Error(state.fail);
-  if (args[0] === 'maps') return fs.writeFile(args[3], JSON.stringify({ format: 1, pictures: [], maps: [{ level: LEVEL, name: 'Test_01', title: 'THE TEST', planet: 'HOTH', modes: [] }] }));
+  if (args[0] === 'maps') return fs.writeFile(args[3], JSON.stringify({ format: 2, pictures: [], maps: [{ level: LEVEL, name: 'Test_01', title: 'THE TEST', planet: 'HOTH', modes: [] }] }));
   if (args[0] === 'import') { await fs.mkdir(args[4]); return fs.writeFile(path.join(args[4], 'scene.json'), JSON.stringify({ format: SCENE_FORMAT, name: 'Test_01', game: 7, objects: Array(100).fill([0, 0, 0, 0, 0, -1]) })); }
   state.sent = JSON.parse(await fs.readFile(args[4], 'utf8')); await fs.mkdir(path.dirname(args[5]), { recursive: true }); return fs.writeFile(args[5], 'mod');
 };

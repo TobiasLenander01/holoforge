@@ -9,6 +9,8 @@ const HELP = `Holoforge from the command line
   node holoforge.mjs maps                                all maps of the game
   node holoforge.mjs projects                            your projects
   node holoforge.mjs new <map> [title]                   starts a project, reads the map from the game when needed
+  node holoforge.mjs new <map> [name] --planet           the same, as a planet of its own that replaces nothing
+  node holoforge.mjs new empty [name] ['<json>']         a planet from scratch: {"kind":"dunes","height":8,"size":75,"seed":5}
   node holoforge.mjs describe <project>                  the map, its settings and what is changed
   node holoforge.mjs run <project> <file.json | ->       carries out a list of commands (- reads them from the input)
   node holoforge.mjs run <project> '<json>' [--dry]      the same, written directly; --dry saves nothing
@@ -34,14 +36,17 @@ async function main() {
   const wait = async () => { let last = ''; for (;;) { const j = await call('/job'); if (j.text !== last && j.state === 'running') console.error(`${j.percent}% ${last = j.text}`); if (j.state === 'done') return j.result; if (j.state !== 'running') stop(j.error ?? 'The task was lost.'); await new Promise((r) => setTimeout(r, 400)); } };
   const name = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, ''), mapOf = async (s) => { const { maps } = await call('/maps'), hits = maps.filter((m) => m.id === s || name(m.level) === name(s) || name(m.name) === name(s)); return hits[0] ?? stop(`No map "${s}". Use "maps" to list them.`); };
   const projectOf = async (s) => { const { projects } = await call('/projects'); return projects.find((p) => p.id === s) ?? projects.find((p) => name(p.title) === name(s)) ?? stop(`No project "${s}". Use "projects" to list them.`); };
-  const ready = async (p) => { if (!p.map) stop('The map of this project is not in the game.'); const m = await mapOf(p.map); if (!m.loaded) { await call(`/maps/${m.id}/load`, {}); await wait(); } return p.id; };
+  const ready = async (p) => { if (!p.map) stop('The map of this project is not in the game.'); const all = (await call('/maps')).maps, m = all.find((x) => x.id === p.map) ?? all.map((x) => x.empty).find((x) => x?.id === p.map) ?? stop('The map of this project is not in the game.'); if (!m.loaded) { await call(`/maps/${m.id}/load`, {}); await wait(); } return p.id; };
   const given = async (s) => { const text = s === '-' ? await new Promise((ok) => { let t = ''; process.stdin.setEncoding('utf8').on('data', (d) => (t += d)).on('end', () => ok(t)); }) : /^\s*[[{]/.test(s ?? '') ? s : await fs.readFile(s ?? stop('Give the commands as JSON or as a file.'), 'utf8'); try { return JSON.parse(text); } catch (e) { return stop(`The JSON could not be read: ${e.message}`); } };
   try {
     if (what === 'folders') { if (args.length && (!['game', 'frosty'].includes(args[0]) || !args[1])) stop('Use: folders <game|frosty> <path | auto>'); out(await call('/folders', args.length ? { [args[0]]: args[1] === 'auto' ? null : path.resolve(args[1]) } : undefined)); }
     else if (what === 'guide') out(await call('/guide'));
-    else if (what === 'maps') out((await call('/maps')).maps.map((m) => ({ id: m.id, name: m.name, title: m.title, planet: m.planet, modes: m.modes, loaded: m.loaded })));
+    else if (what === 'maps') out((await call('/maps')).maps.map((m) => ({ id: m.id, name: m.name, title: m.title, planet: m.planet, modes: m.modes, ownPlanet: m.play, loaded: m.loaded })));
     else if (what === 'projects') out((await call('/projects')).projects);
-    else if (what === 'new') { const m = await mapOf(args[0]); if (!m.loaded) { await call(`/maps/${m.id}/load`, {}); await wait(); } out(await call('/projects', { map: m.id, title: args[1] ?? `My ${m.title ?? m.name}` })); }
+    else if (what === 'new') {
+      const empty = args[0] === 'empty', m = empty ? (await call('/maps')).maps.find((x) => x.empty)?.empty ?? stop('There is no empty land to start from yet.') : await mapOf(args[0]); if (!m.loaded) { await call(`/maps/${m.id}/load`, {}); await wait(); }
+      out(await call('/projects', { map: m.id, title: args[1] ?? (empty ? 'My planet' : `My ${m.title ?? m.name}`), ...(empty ? { base: 'bare', land: args[2] ? await given(args[2]) : {} } : flag('planet') ? { target: { kind: 'new' } } : {}) }));
+    }
     else if (what === 'describe') out(await call(`/projects/${await ready(await projectOf(args[0]))}/describe`));
     else if (what === 'run') { const g = await given(args[1]); out(await call(`/projects/${await ready(await projectOf(args[0]))}/run`, { commands: Array.isArray(g) ? g : g.commands ?? [g], dry: flag('dry') })); }
     else if (what === 'view') { const file = args[1] ?? stop('Give a name for the picture.'), png = await call(`/projects/${await ready(await projectOf(args[0]))}/view`, args[2] ? await given(args[2]) : {}); await fs.writeFile(file, png); out({ picture: path.resolve(file), bytes: png.length }); }

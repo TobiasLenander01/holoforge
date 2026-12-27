@@ -1,5 +1,7 @@
 // The user's changes to one game map. The game's own objects are 0..count-1; copies and placed models get higher numbers.
 // Only differences are stored, so the map itself is never altered.
+import { checkTarget } from './target.js';
+
 export const PROJECT_VERSION = 2, MAX_COPIES = 5000;
 // Objects from other maps are kept like the user's own models, under this name plus the game's name.
 export const ASSET = 'asset:', isAsset = (model) => typeof model === 'string' && model.startsWith(ASSET);
@@ -8,9 +10,10 @@ const soundMatrix = (m) => Array.isArray(m) && m.length === 12 && m.every((v) =>
 const same = (a, b) => a === b || (a && b && a.i === b.i && a.model === b.model && Boolean(a.removed) === Boolean(b.removed) && (a.m === b.m || (a.m && b.m && a.m.every((v, k) => v === b.m[k]))));
 
 export class Project {
-  constructor({ level, game, count, title = 'My map' }) {
+  // base: "bare" starts from the empty land of the map, without its scenery; null is the whole map. target: where the mod puts it (see target.js).
+  constructor({ level, game, count, title = 'My map', base = null, target = null }) {
     // features: one entry per tool (music, light, ...). Values are replaced, never edited in place, so undo stays exact.
-    Object.assign(this, { level, game, count, title, revision: 0, features: {}, oldMusic: null });
+    Object.assign(this, { level, game, count, title, base, target, revision: 0, features: {}, oldMusic: null });
     this.state = new Map(); this.next = count; this.past = []; this.future = [];
   }
 
@@ -53,13 +56,14 @@ export class Project {
     const edits = [], copies = [], placed = [], assets = [];
     for (const [id, v] of [...this.state].sort((a, b) => a[0] - b[0])) if (isAsset(v.model)) assets.push({ asset: v.model.slice(ASSET.length), m: v.m }); else if (v.model) placed.push({ model: v.model, m: v.m }); else if (id >= this.count) copies.push({ i: v.i, m: v.m }); else edits.push(v.removed ? { i: id, remove: true } : { i: id, m: v.m });
     const features = { ...this.features }; if (features.models) features.models = { ...features.models, placed }; if (assets.length) features.assets = { placed: assets };
-    return { version: PROJECT_VERSION, level: this.level, game: this.game, count: this.count, title: this.title, revision: this.revision, edits, copies, features, ...(this.oldMusic ? { music: this.oldMusic } : {}) };
+    return { version: PROJECT_VERSION, level: this.level, game: this.game, count: this.count, title: this.title, revision: this.revision, ...(this.base ? { base: this.base } : {}), ...(this.target ? { target: this.target } : {}), edits, copies, features, ...(this.oldMusic ? { music: this.oldMusic } : {}) };
   }
 
   static parse(raw) {
     if (!raw || typeof raw !== 'object' || ![1, PROJECT_VERSION].includes(raw.version)) throw new Error('This file is not a map project from this editor.');
     if (typeof raw.level !== 'string' || !Number.isInteger(raw.count) || raw.count < 1 || !Number.isInteger(raw.game)) throw new Error('This map project is damaged.');
-    const p = new Project({ level: raw.level, game: raw.game, count: raw.count, title: String(raw.title ?? '').slice(0, 60).trim() || 'My map' });
+    const target = raw.target == null ? null : checkTarget(raw.target); if (![undefined, null, 'bare'].includes(raw.base) || (raw.target != null && !target)) throw new Error('This map project is damaged.');
+    const p = new Project({ level: raw.level, game: raw.game, count: raw.count, title: String(raw.title ?? '').slice(0, 60).trim() || 'My map', base: raw.base ?? null, target });
     p.revision = Number.isInteger(raw.revision) ? raw.revision : 0;
     // Version 1 had one song for everything. The page turns it into track changes once it knows the map's tracks.
     if (raw.music?.file) p.oldMusic = { file: String(raw.music.file), volume: Number.isFinite(raw.music.volume) ? raw.music.volume : 1 };
