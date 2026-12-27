@@ -31,7 +31,7 @@ sealed class AssetsFeature : Feature
     {
         var scene = c.scene; var count = new int[scene.layers.Count]; foreach (var o in scene.objects) if (scene.items[o[2]].parts.Count > 0) count[o[1]]++;
         // Layers that are always there, by the bundle that brings them. The bundle needs a list of model looks.
-        IGrouping<int, int> hosts = scene.layers.Select((l, i) => (l, i, e: Am.GetEbxEntry(l.file))).Where(x => x.l.on && x.e.Type == "LayerData" && x.e.Bundles.Count == 1 && Looks(x.e.Bundles[0]) != null).GroupBy(x => x.e.Bundles[0], x => x.i).OrderByDescending(g => g.Sum(i => count[i])).FirstOrDefault();
+        IGrouping<int, int> hosts = scene.layers.Select((l, i) => (l, i, e: Am.GetEbxEntry(l.file))).Where(x => x.l.on && x.e.Type == "LayerData" && x.e.Bundles.Count == 1 && c.Holds(x.e.Bundles[0]) && Looks(x.e.Bundles[0]) != null).GroupBy(x => x.e.Bundles[0], x => x.i).OrderByDescending(g => g.Sum(i => count[i])).FirstOrDefault();
         // The same part that the user's own models go to, when there is one: then missing shaders can be replaced.
         var own = scene.features.TryGetValue("models", out var models) && models != null ? JObject.FromObject(models) : null; bool simple = own != null && (bool)own["possible"];
         if (simple) { int b = Am.GetBundleId((string)own["bundle"]); if (Looks(b) != null) hosts = own["layers"].Select(l => (int)l).GroupBy(l => b).First(); else simple = false; }
@@ -85,12 +85,7 @@ sealed class AssetsFeature : Feature
             }
         }
 
-        foreach (var x in cargo.Links)
-        {
-            x.from.LinkAsset(x.to); // a data chunk is registered under the name of the file it belongs to
-            if (x.to is ChunkAssetEntry chunk && x.from is ResAssetEntry res && res.ResType == (uint)ResourceType.Texture) chunk.FirstMip = Game.ReadAll(Am.GetRes(res))[31];
-        }
-        foreach (var x in cargo.Ebx) c.Bring(x, bundle); foreach (var x in cargo.Res) c.Bring(x, bundle); foreach (var x in cargo.Chunks) c.Bring(x, bundle);
+        cargo.Load(c, bundle);
 
         // The bundle's list of model looks tells the game which pictures belong to a model.
         if (cargo.Looks.Count > 0)

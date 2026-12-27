@@ -20,17 +20,19 @@ sealed class ModelsFeature : Feature
         var scene = c.scene; var count = new int[scene.layers.Count]; foreach (var o in scene.objects) if (scene.items[o[2]].parts.Count > 0) count[o[1]]++;
         // Layers that are always there, by the bundle that brings them.
         var hosts = new Dictionary<int, List<int>>();
-        for (int i = 0; i < scene.layers.Count; i++) { var l = scene.layers[i]; var e = Am.GetEbxEntry(l.file); if (!l.on || e.Type != "LayerData" || e.Bundles.Count != 1) continue; if (!hosts.TryGetValue(e.Bundles[0], out var list)) hosts[e.Bundles[0]] = list = new List<int>(); list.Add(i); }
+        for (int i = 0; i < scene.layers.Count; i++) { var l = scene.layers[i]; var e = Am.GetEbxEntry(l.file); if (!l.on || e.Type != "LayerData" || e.Bundles.Count != 1 || !c.Holds(e.Bundles[0])) continue; if (!hosts.TryGetValue(e.Bundles[0], out var list)) hosts[e.Bundles[0]] = list = new List<int>(); list.Add(i); }
         var shader = Am.GetEbxEntry(Donor.Shader); if (hosts.Count == 0 || shader == null) return new Info { why = "This map has no part that new objects could be added to." };
+        // On bare land the only example is in the scenery that was left out. The land keeps the shaders for it.
+        int scenery = scene.bare ? Am.GetBundleId("win32/" + c.level.Name.Substring(0, c.level.Name.LastIndexOf('/') + 1) + NewMaps.Scenery(c.level)) : -1;
         foreach (var h in hosts.OrderByDescending(h => h.Value.Sum(i => count[i])).Take(6))
         {
             var found = new HashSet<EbxAssetEntry>();
-            foreach (var db in Am.EnumerateEbx("MeshVariationDatabase").Where(x => x.Bundles.Contains(h.Key))) foreach (dynamic e in ((dynamic)Am.GetEbx(db, true).RootObject).Entries)
+            foreach (var db in Am.EnumerateEbx("MeshVariationDatabase").Where(x => x.Bundles.Contains(scene.bare ? scenery : h.Key))) foreach (dynamic e in ((dynamic)Am.GetEbx(db, true).RootObject).Entries)
             {
                 if (e.Materials.Count != 1 || (uint)e.VariationAssetNameHash != 0 || (Guid)e.Materials[0].SurfaceShaderGuid != shader.Guid || !Pictures(e.Materials[0])) continue;
-                EbxAssetEntry mesh = Game.Target(e.Mesh); if (mesh != null && mesh.Type == "RigidMeshAsset" && mesh.Bundles.Contains(h.Key)) found.Add(mesh);
+                EbxAssetEntry mesh = Game.Target(e.Mesh); if (mesh != null && mesh.Type == "RigidMeshAsset" && mesh.Bundles.Contains(scene.bare ? scenery : h.Key)) found.Add(mesh);
             }
-            var donors = found.OrderBy(m => m.Name, StringComparer.Ordinal).Take(60).Select(Donor.From).Where(d => d != null).ToList(); if (donors.Count == 0) continue;
+            var donors = found.OrderBy(m => m.Name, StringComparer.Ordinal).Take(60).Select(Donor.From).Where(d => d != null).ToList(); if (scene.bare) donors.RemoveAll(d => { var need = Shaders.Of(d.Asset); return Shaders.On(c.level, need).Count != need.Count; }); if (donors.Count == 0) continue;
             var best = donors.OrderBy(d => Math.Abs(d.Set.Lods.Count - 4)).ThenBy(d => d.Asset.Name, StringComparer.Ordinal).First();
             var layers = h.Value.OrderByDescending(i => scene.layers[i].placed).ThenByDescending(i => count[i]).ToList();
             return new Info { possible = true, donor = best.Asset.Name, bundle = Am.GetBundleEntry(h.Key).Name, layer = layers[0], layers = layers.OrderBy(i => i).ToList(), limits = new { models = MaxModels, placed = MaxPlaced } };

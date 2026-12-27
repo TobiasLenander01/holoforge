@@ -18,11 +18,16 @@ sealed partial class NewMaps
 {
     const string Options = "UI/Metadata/OptionsEnumUIMetaData", Loading = "UI/Configuration/WSUILoadingScreenSettings", TextType = "FsUITextDatabase";
     // The setting that keeps the number, and the lists of places and of their names in the options file that the number points into.
-    static readonly (string setting, string places, string names)[] Choices =
+    static readonly (string setting, string places, string names, string mode)[] Choices =
     {
-        ("Gameplay/Profiles/SkirmishParams/BlastLevelToPlay", "BlastLevelReferencesToPlay", "BlastLevelToPlay"), ("Gameplay/Profiles/SkirmishParams/OnslaughtLevelToPlay", "OnSlaughtReferencesLevelToPlay", "OnslaughtLevelToPlay"), ("Gameplay/Profiles/SkirmishParams/DuelLevelToPlay", "DuelReferencesLevelToPlay", "DuelLevelToPlay"),
-        ("Gameplay/Profiles/InstantActionParams/InstantActionLevelToPlay", "InstantActionLevelReference", "InstantActionLevelToPlay"), ("Gameplay/Profiles/InstantActionParams/ModeELevelToPlay", "ModeELevelRef", "ModeELevels"), ("Gameplay/Profiles/InstantActionParams/ModeFLevelToPlay", "ModeFLevelRef", "ModeFLevels")
+        ("Gameplay/Profiles/SkirmishParams/BlastLevelToPlay", "BlastLevelReferencesToPlay", "BlastLevelToPlay", "Blast"), ("Gameplay/Profiles/SkirmishParams/OnslaughtLevelToPlay", "OnSlaughtReferencesLevelToPlay", "OnslaughtLevelToPlay", "Blast"), ("Gameplay/Profiles/SkirmishParams/DuelLevelToPlay", "DuelReferencesLevelToPlay", "DuelLevelToPlay", "Blast"),
+        ("Gameplay/Profiles/InstantActionParams/InstantActionLevelToPlay", "InstantActionLevelReference", "InstantActionLevelToPlay", "Mode1"), ("Gameplay/Profiles/InstantActionParams/ModeELevelToPlay", "ModeELevelRef", "ModeELevels", "Mode9"), ("Gameplay/Profiles/InstantActionParams/ModeFLevelToPlay", "ModeFLevelRef", "ModeFLevels", "ModeDefend")
     };
+    // The game has another name for a mode when it is played without a server.
+    static readonly Dictionary<string, string> Offline = new Dictionary<string, string> { ["SkirmishBlast"] = "Blast", ["SkirmishOnslaught"] = "Blast", ["SkirmishDuel"] = "Blast", ["SkirmishSpaceBlast"] = "SpaceBattle", ["SkirmishSpaceOnslaught"] = "SpaceBattle", ["Mode8"] = "Mode1", ["ModeE"] = "Mode9", ["ModeF"] = "ModeDefend" };
+    public static bool IsOffline(string mode) => Offline.ContainsKey(mode);
+    static string ModeOf(EbxAssetEntry list) { string id = (string)((dynamic)Am.GetEbx(list, true).RootObject).GameModeId; return Offline.TryGetValue(id, out var o) ? o : id; }
+    static bool Offers(EbxAssetEntry list, List<Guid> levels, Made m) => levels.Contains(m.InfoFrom.Guid) && (m.Place == null || levels.Contains(m.Place.Guid)) && m.Map.modes.Contains(ModeOf(list));
     // These screens look up the planet and the sides by the name of the map.
     static readonly string[] Screens = { "UI/Frontend/Screens/Play/Skirmish/SkirmishSettingsScreen", "UI/Frontend/Screens/Play/InstantAction/InstantActionSettingsScreen" };
 
@@ -38,26 +43,33 @@ sealed partial class NewMaps
     {
         var lists = Am.EnumerateEbx("GameModeInformationAsset").ToDictionary(e => e, e => ((List<PointerRef>)((dynamic)Am.GetEbx(e, true).RootObject).Levels).Select(p => p.External.FileGuid).ToList());
         var infos = Am.EnumerateEbx("LevelInformationAsset").Select(e => (file: e, root: (dynamic)Am.GetEbx(e, true).RootObject)).ToList(); var keys = new HashSet<string>(infos.Select(i => (string)i.root.Key), StringComparer.OrdinalIgnoreCase);
-        foreach (var m in made)
+        // Some levels have a second entry for a part of the level. The one that is offered most is the level itself.
+        EbxAssetEntry InfoOf(string level) => infos.Where(i => ((string)i.root.LevelId).Equals(level, StringComparison.OrdinalIgnoreCase)).Select(i => i.file).OrderByDescending(f => lists.Values.Count(l => l.Contains(f.Guid))).FirstOrDefault() ?? throw new Exception(level + " is not in the menus of the game.");
+        foreach (var m in made.Where(m => m.Map.menus))
         {
-            // Some levels have a second entry for a part of the level. The one that is offered most is the level itself.
-            var from = infos.Where(i => ((string)i.root.LevelId).Equals(m.From.Name, StringComparison.OrdinalIgnoreCase)).Select(i => i.file).OrderByDescending(f => lists.Values.Count(l => l.Contains(f.Guid))).FirstOrDefault() ?? throw new Exception(m.Map.from + " is not in the menus of the game.");
+            var from = m.InfoFrom = InfoOf(m.From.Name); var place = m.Map.instead == null ? null : m.Place = InfoOf(m.Map.instead);
             string key = KeyOf(m.Map.path), was = KeyOf(m.From.Name), id = "ID_HOLOFORGE_" + key.ToUpper(), shown = m.Map.name.ToUpper(), file = "Custom/UI/Data/GameModes/Levels/" + key;
             if (!keys.Add(key)) throw new Exception("There already is a map called " + key + " in the menus."); uint text = TextId(id); texts.Add(text, shown);
 
             var info = ModelAssets.Copy(from, file); dynamic r = info.RootObject; r.Key = Text(r.Key, key); r.LevelId = Text(r.LevelId, m.Map.path); ((dynamic)((PointerRef)r.LevelName).Internal).StringHash = (int)text;
             if (((PointerRef)r.LevelAurebesh).Type == PointerRefType.Internal) { dynamic a = ((PointerRef)r.LevelAurebesh).Internal; a.String = Text(a.String, shown); }
-            Add(m, file, info, from.Bundles[0]); var entry = Am.GetEbxEntry(file); foreach (int b in from.Bundles.Skip(1)) entry.AddToBundle(b); m.Info = info; m.InfoFrom = from;
+            if (!string.IsNullOrWhiteSpace(m.Map.about) && ((PointerRef)r.LevelDescription).Type == PointerRefType.Internal) { uint about = TextId(id + "_ABOUT"); texts.Add(about, m.Map.about.Trim()); ((dynamic)((PointerRef)r.LevelDescription).Internal).StringHash = (int)about; }
+            Add(file, info, from.Bundles.ToArray()); m.Info = info;
             var pointer = new PointerRef(new EbxImportReference { FileGuid = info.FileGuid, ClassGuid = info.RootInstanceGuid });
 
-            foreach (var l in lists.Where(l => l.Value.Contains(from.Guid))) ((dynamic)Change(l.Key.Name).RootObject).Levels.Add(pointer);
+            // A new place goes at the end. One that takes the place of another map stands exactly where that one stood.
+            foreach (var l in lists.Where(l => Offers(l.Key, l.Value, m)))
+            {
+                var levels = (List<PointerRef>)((dynamic)Change(l.Key.Name).RootObject).Levels; if (place == null) levels.Add(pointer); else for (int i = 0; i < levels.Count; i++) if (To(levels[i], place.Guid)) levels[i] = pointer;
+            }
             foreach (var c in Choices)
             {
-                var options = Change(Options); dynamic places = Places(options, c.places); var all = (List<PointerRef>)places.ItemLevelReferences; int at = all.FindIndex(p => To(p, from.Guid)); if (at < 0) continue;
+                var options = Change(Options); dynamic places = Places(options, c.places); var all = (List<PointerRef>)places.ItemLevelReferences; int at = all.FindIndex(p => To(p, from.Guid)), spot = place == null ? all.Count : all.FindIndex(p => To(p, place.Guid)); if (at < 0 || spot < 0 || !m.Map.modes.Contains(c.mode)) continue;
                 dynamic setting = Change(c.setting).RootObject, labels = Labels(options, c.names); if (setting.Items.Count != all.Count || labels.ItemDescriptions.Count != all.Count) throw new Exception("The menu lists of the game have an unknown layout.");
-                all.Add(pointer); dynamic item = Exporter.Clone((object)setting.Items[at]); item.DisplayName = Text(item.DisplayName, id); item.Default = false; setting.Items.Add(item);
+                dynamic item = Exporter.Clone((object)setting.Items[place == null ? at : spot]); item.DisplayName = Text(item.DisplayName, id);
                 dynamic word = TypeLibrary.CreateObject("LocalizedStringId"); word.SetInstanceGuid(new AssetClassGuid(-1)); word.StringHash = (int)text; options.AddObject(word);
-                dynamic label = Exporter.Clone((object)labels.ItemDescriptions[at]); label.ItemDescription = new PointerRef((object)word); labels.ItemDescriptions.Add(label);
+                dynamic label = Exporter.Clone((object)labels.ItemDescriptions[at]); label.ItemDescription = new PointerRef((object)word);
+                if (place == null) { item.Default = false; all.Add(pointer); setting.Items.Add(item); labels.ItemDescriptions.Add(label); } else { all[spot] = pointer; setting.Items[spot] = item; labels.ItemDescriptions[spot] = label; }
             }
             foreach (string screen in Screens) foreach (dynamic look in Change(screen).Objects.Where(o => o.GetType().Name == "PlanetLevelAssetLookupEntityData"))
                 foreach (dynamic x in look.LevelLookupData) if ((string)x.LevelKey == was) { dynamic y = Exporter.Clone((object)x); y.LevelKey = Text(y.LevelKey, key); look.LevelLookupData.Add(y); break; }
@@ -104,21 +116,21 @@ sealed partial class NewMaps
     // What holds for all 47 places in the menus of the game has to hold for a new one.
     void CheckMenus()
     {
-        var options = Am.GetEbx(Own(Options)); int offered = 0;
-        foreach (var m in made)
+        EbxAsset options = Am.GetEbx(Own(Options)), before = Am.GetEbx(Own(Options), true); int offered = 0;
+        foreach (var m in made.Where(m => m.Map.menus))
         {
             dynamic r = m.Info.RootObject; string key = KeyOf(m.Map.path); if ((string)r.LevelId != m.Map.path || (string)r.Key != key) throw Crash("the menus would start another map"); if (!texts.ContainsKey((uint)(int)((dynamic)((PointerRef)r.LevelName).Internal).StringHash)) throw Crash("it has no name in the menus");
             var home = new HashSet<int>(In(Am.GetEbxEntry(m.Info.FileGuid))); if (!home.SetEquals(m.InfoFrom.Bundles)) throw Crash("the menus would not load it");
             bool Has(object list, Guid file) => ((List<PointerRef>)list).Any(p => To(p, file));
-            foreach (var e in Am.EnumerateEbx("GameModeInformationAsset")) { object l = ((dynamic)Am.GetEbx(e).RootObject).Levels; if (Has(l, m.Info.FileGuid) != Has(l, m.InfoFrom.Guid)) throw Crash("a game mode does not offer it"); }
+            foreach (var e in Am.EnumerateEbx("GameModeInformationAsset")) { object l = ((dynamic)Am.GetEbx(e).RootObject).Levels, old = ((dynamic)Am.GetEbx(e, true).RootObject).Levels; bool offers = Offers(e, ((List<PointerRef>)old).Select(p => p.External.FileGuid).ToList(), m); if (Has(l, m.Info.FileGuid) != offers || !Has(l, m.InfoFrom.Guid) && Has(old, m.InfoFrom.Guid) && !made.Any(x => x.Place == m.InfoFrom) || offers && m.Place != null && Has(l, m.Place.Guid)) throw Crash("a game mode does not offer it"); }
             foreach (var c in Choices)
             {
                 dynamic places = Places(options, c.places), setting = Am.GetEbx(Own(c.setting)).RootObject, labels = Labels(options, c.names); var all = (List<PointerRef>)places.ItemLevelReferences;
-                if (Has(all, m.Info.FileGuid) != Has(all, m.InfoFrom.Guid)) throw Crash("a menu does not offer it"); if (Has(all, m.Info.FileGuid)) offered++;
+                var old = (List<PointerRef>)Places(before, c.places).ItemLevelReferences; bool offers = m.Map.modes.Contains(c.mode) && Has(old, m.InfoFrom.Guid) && (m.Place == null || Has(old, m.Place.Guid)); if (Has(all, m.Info.FileGuid) != offers) throw Crash("a menu does not offer it"); if (offers) offered++; if (m.Place != null && all.Count(p => To(p, m.Info.FileGuid)) != (offers ? 1 : 0)) throw Crash("a menu offers it twice");
                 if (setting.Items.Count != all.Count || labels.ItemDescriptions.Count != all.Count || ((IEnumerable<object>)setting.Items).Count(i => ((dynamic)i).Default) != 1) throw Crash("the menu lists do not match");
             }
             foreach (string screen in Screens) foreach (dynamic look in Am.GetEbx(Own(screen)).Objects.Where(o => o.GetType().Name == "PlanetLevelAssetLookupEntityData")) { var names = ((IEnumerable<object>)look.LevelLookupData).Select(x => (string)((dynamic)x).LevelKey).ToList(); if (names.Contains(key) != names.Contains(KeyOf(m.From.Name))) throw Crash("a menu does not know its planet"); }
         }
-        if (offered == 0) throw Crash("no offline menu would offer it");
+        if (offered == 0 && made.Any(m => m.Map.menus && m.Map.modes.Any(x => Choices.Any(c => c.mode == x) && Maps.Play(m.From.Name).Contains(x)))) throw Crash("no offline menu would offer it");
     }
 }

@@ -180,4 +180,15 @@ sealed class Cargo
         if (c.Bundles.Count == 0) { if (Frosty.Core.App.FileSystem.GetManifestChunk(id) == null) throw new Exception("a file it needs can't be loaded there"); return; } // streamed from anywhere, belongs to no bundle
         if (Here(c) || !Chunks.Add(c)) return; Links.Add((owner, c));
     }
+
+    // From now on all these files load with that part of the map too.
+    public void Load(ExportContext c, int bundle)
+    {
+        foreach (var x in Links)
+        {
+            x.from.LinkAsset(x.to); // a data chunk is registered under the name of the file it belongs to
+            if (x.to is ChunkAssetEntry chunk && x.from is ResAssetEntry res && res.ResType == (uint)ResourceType.Texture) chunk.FirstMip = Game.ReadAll(Am.GetRes(res))[31];
+        }
+        foreach (var x in Ebx) c.Bring(x, bundle); foreach (var x in Res) c.Bring(x, bundle); foreach (var x in Chunks) c.Bring(x, bundle);
+    }
 }

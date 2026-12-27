@@ -18,6 +18,9 @@ using Newtonsoft.Json.Linq;
 sealed class EditFile
 {
     public sealed class Edit { public int i; public float[] m; public bool remove; }
+    // Where the map goes: a planet of its own ("new"), or the place of a map of the game ("replace"). Without it, the map replaces itself.
+    public sealed class Target { public string kind, name, path, level, cover; public List<string> modes; public bool menus = true; }
+    public Target target; public string about; // about: a text for the menus
     public string title, description;
     public List<Edit> edits = new List<Edit>(), copies = new List<Edit>();
     public string files; // folder with the files the user added
@@ -63,7 +66,9 @@ sealed class Exporter
 
     public void Run()
     {
-        if (input.edits.Count == 0 && input.copies.Count == 0 && input.features.Count == 0) throw new Exception("Nothing has been changed yet, so there is nothing to export.");
+        string into = input.target?.kind; if (into != null && into != "new" && into != "replace") throw new Exception("This project was made with a newer version of the editor."); bool own = scene.bare || into == "new" || (into == "replace" && !scene.level.Equals(input.target.level, StringComparison.OrdinalIgnoreCase));
+        if (into == "new") scene.name = input.target.path?.Split('/').Last() ?? ""; // added files are named after the map they are for
+        if (!own && input.edits.Count == 0 && input.copies.Count == 0 && input.features.Count == 0) throw new Exception("Nothing has been changed yet, so there is nothing to export.");
         foreach (var e in input.edits.Concat(input.copies)) if (e.i < 0 || e.i >= scene.objects.Count || (!e.remove && !Sound(e.m))) throw new Exception("The edit list is damaged.");
         Game.Progress(20, "Applying your changes");
         Edits(); Copies();
@@ -77,8 +82,14 @@ sealed class Exporter
         foreach (var s in chunks) if (!Am.ModifyChunk(s.Key, s.Value)) throw new Exception("A game file could not be replaced.");
 
         Game.Progress(76, "Checking the rules of the game");
-        new GameRules(scene.level).Check(files.Keys, addedEbx, brought.Keys.Where(k => k.StartsWith("ebx ")).Select(k => k.Substring(4)));
+        new GameRules(scene.level, scene.bare ? NewMaps.Scenery(Am.GetEbxEntry(scene.level)) : null).Check(files.Keys, addedEbx, brought.Keys.Where(k => k.StartsWith("ebx ")).Select(k => k.Substring(4)));
 
+        string summary = $"{input.edits.Count(e => !e.remove)} moved, {input.edits.Count(e => e.remove)} removed, {input.copies.Count} copied" + string.Concat(notes.Select(n => ", " + n));
+        if (own)
+        {
+            var edited = new Edited { files = files, resources = resources, addedRes = addedRes, chunks = chunks, addedChunks = addedChunks, addedEbx = addedEbx, brought = brought.Keys };
+            Game.Progress(100, summary + NewMaps.Publish(input, scene, edited, output)); return;
+        }
         Game.Progress(80, "Writing the mod");
         string temp = output + ".tmp"; Directory.CreateDirectory(Path.GetDirectoryName(output));
         try
@@ -89,7 +100,7 @@ sealed class Exporter
             File.Move(temp, output);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
-        Game.Progress(100, $"{input.edits.Count(e => !e.remove)} moved, {input.edits.Count(e => e.remove)} removed, {input.copies.Count} copied" + string.Concat(notes.Select(n => ", " + n)));
+        Game.Progress(100, summary);
     }
 
     // Removed objects shrink to 1% and sink out of sight; nothing that refers to them breaks.

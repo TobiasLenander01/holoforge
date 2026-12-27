@@ -25,6 +25,7 @@ sealed class ImportContext
     public Dictionary<Guid, int> previews;                           // texture asset -> index in scene.textures
     public Func<Guid, int> Preview;                                  // the same, but adds the picture when it isn't there yet; -1 when it can't be shown
     public Func<Guid, Guid> TextureFile;                             // inner texture id, as shader settings use it -> texture asset (empty when it isn't in the level's bundles)
+    public bool Holds(int bundle) => !scene.bare || level.Bundles.Contains(bundle); // on bare land, new objects go to the part that is always there: the others belong to a game mode
     public string FileFor(string name) => Path.Combine(folder, name); // extra files the editor may fetch, e.g. "ground.bin"
 }
 

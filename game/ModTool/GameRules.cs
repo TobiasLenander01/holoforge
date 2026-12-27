@@ -15,10 +15,11 @@ sealed class GameRules
     static string Short(string name) => name.Substring(name.LastIndexOf('/') + 1);
     static Exception Crash(string what) => new Exception("This mod would crash the game, so it was not made: " + what + ".");
 
-    public GameRules(string level)
+    // without: a part of the map that is left out.
+    public GameRules(string level, string without = null)
     {
         loaded = GameAssets.Loaded(Am.GetEbxEntry(level)); home = level.Substring(0, level.LastIndexOf('/') + 1).ToLower();
-        map = new HashSet<int>(Am.EnumerateBundles().Where(b => b.Name.ToLower().Contains(home)).Select(b => Am.GetBundleId(b)));
+        map = new HashSet<int>(Am.EnumerateBundles().Where(b => b.Name.ToLower().Contains(home)).Where(b => without == null || !b.Name.EndsWith("/" + home + without, StringComparison.OrdinalIgnoreCase)).Select(b => Am.GetBundleId(b)));
     }
 
     // changed: the game's own files with changes. added: new files. brought: files of the game that now load with this map too.

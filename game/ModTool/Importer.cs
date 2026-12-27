@@ -26,6 +26,7 @@ sealed class Scene
     public int format = Importer.Format;
     public uint game;
     public string level, name;
+    [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public bool bare; // only the land: the scenery of the map was left out
     public List<LayerInfo> layers = new List<LayerInfo>();
     public List<ItemInfo> items = new List<ItemInfo>();
     public List<int[]> nocopy = new List<int[]>(); // [layer, item]
@@ -42,6 +43,7 @@ sealed partial class Importer
 {
     public const int Format = 6;
     readonly string level, folder;
+    string leaveOut; // the scenery, when only the land is wanted
     int triangles = 1200, pixels = 128; // how detailed models and pictures get
     readonly Scene scene = new Scene();
     readonly List<float> transforms = new List<float>();
@@ -54,15 +56,16 @@ sealed partial class Importer
     readonly MemoryStream meshData = new MemoryStream(), textureData = new MemoryStream();
     static AssetManager Am => Game.Am;
 
-    public Importer(string level, string folder) { this.level = level; this.folder = folder; }
+    public Importer(string level, string folder, bool bare = false) { this.level = level; this.folder = folder; scene.bare = bare; }
 
     public void Run()
     {
         var root = Am.GetEbxEntry(level);
         if (root == null || root.Type != "LevelData") throw new Exception("That map is not in the game: " + level);
+        string scenery = scene.bare ? NewMaps.Scenery(root) : null; if (scene.bare && scenery == null) throw new Exception("The land of this map can't be used without its scenery.");
         Directory.CreateDirectory(folder);
         scene.level = root.Name; scene.name = root.Name.Substring(root.Name.LastIndexOf('/') + 1); scene.game = App.FileSystem.Head;
-        string home = root.Name.Substring(0, root.Name.LastIndexOf('/') + 1).ToLower();
+        string home = root.Name.Substring(0, root.Name.LastIndexOf('/') + 1).ToLower(); if (scenery != null) leaveOut = home + scenery;
 
         Game.Progress(8, "Reading materials");
         var bundles = levelBundles;
@@ -173,7 +176,7 @@ sealed partial class Importer
                 EbxAssetEntry child = Game.Target(o.Blueprint);
                 if (child == null && type[0] == 'S') child = Am.GetEbxEntry((string)o.BundleName);
                 if (child == null) continue;
-                bool sub = type[0] == 'S';
+                bool sub = type[0] == 'S'; if (sub && leaveOut != null && child.Name.Equals(leaveOut, StringComparison.OrdinalIgnoreCase)) continue;
                 Visit(child, Mat.From(o.BlueprintTransform).Then(parent), on && (!sub || (bool)o.AutoLoad), sub ? child.Name.Substring(child.Name.LastIndexOf('/') + 1) : group);
             }
             else if (type == "ObjectReferenceObjectData" || type == "SpatialPrefabReferenceObjectData")

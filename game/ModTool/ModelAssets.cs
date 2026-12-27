@@ -64,20 +64,32 @@ sealed class ModelAssets
         this.c = c; this.donor = donor; this.bundle = bundle;
         foreach (var db in Am.EnumerateEbx("MeshVariationDatabase").Where(x => x.Bundles.Contains(bundle))) foreach (dynamic e in ((dynamic)Am.GetEbx(db, true).RootObject).Entries)
             if (row == null && (uint)e.VariationAssetNameHash == 0 && Game.Target(e.Mesh)?.Guid == donor.Asset.Guid) { list = db; row = e; }
-        if (row == null) throw new Exception("The model for the new object is not registered on this map.");
+        if (row == null) Borrow(); if (row == null) throw new Exception("The model for the new object is not registered on this map.");
+    }
+
+    // On bare land the donor belongs to the scenery that was left out. What it needs then has to load with the land.
+    void Borrow()
+    {
+        list = Am.EnumerateEbx("MeshVariationDatabase").FirstOrDefault(x => x.Bundles.Contains(bundle)); if (list == null) return;
+        foreach (var db in Am.EnumerateEbx("MeshVariationDatabase").Where(x => x.Bundles.Any(donor.Asset.Bundles.Contains))) foreach (dynamic e in ((dynamic)Am.GetEbx(db, true).RootObject).Entries)
+            if (row == null && (uint)e.VariationAssetNameHash == 0 && Game.Target(e.Mesh)?.Guid == donor.Asset.Guid) row = e;
+        if (row == null) return; var cargo = new Cargo(GameAssets.Loaded(Am.GetEbxEntry(c.scene.level), bundle)); cargo.AddNeeds(donor.Asset, null);
+        foreach (dynamic p in ((dynamic)row).Materials[0].TextureParameters) { var file = (EbxAssetEntry)Game.Target(p.Value); if (file != null) cargo.Add(file); }
+        foreach (var id in new Depot(donor.BlockData, donor.Blocks.ResMeta).Pictures) cargo.Add(GameAssets.Textures.TryGetValue(id, out var file) ? file : throw new Exception("one of its pictures is missing"));
+        foreach (string name in new[] { Empty, Solid }) { var e = Am.GetEbxEntry(name); cargo.AddNeeds(e, (EbxAssetEntry)Game.Target(((dynamic)Am.GetEbx(e, true).RootObject).Object.Internal.Mesh)); }
+        cargo.Load(c, bundle);
     }
 
     public static string Text(byte[] data) { using (var md5 = MD5.Create()) return BitConverter.ToString(md5.ComputeHash(data)).Replace("-", "").ToLower(); }
-    static Guid Id(string text) { using (var md5 = MD5.Create()) return new Guid(md5.ComputeHash(Encoding.UTF8.GetBytes(text))); }
+    public static Guid Id(string text) { using (var md5 = MD5.Create()) return new Guid(md5.ComputeHash(Encoding.UTF8.GetBytes(text))); }
     static uint Hash(string name) => (uint)Fnv1.HashString(name.ToLower());
     public static PointerRef To(EbxAsset a) => new PointerRef(new EbxImportReference { FileGuid = a.FileGuid, ClassGuid = a.RootInstanceGuid });
 
     // ---- Files ----
 
-    public static EbxAsset Copy(EbxAssetEntry from, string name)
-    {
-        var a = Am.GetEbx(from, true); a.SetFileGuid(Id("file " + name)); dynamic root = a.RootObject; root.SetInstanceGuid(new AssetClassGuid(Id("root " + name), (int)root.GetInstanceGuid().InternalId)); root.Name = name; return a;
-    }
+    public static EbxAsset Copy(EbxAssetEntry from, string name) { var a = Am.GetEbx(from, true); Rename(a, name); return a; }
+    public static void Rename(EbxAsset a, string name) => Rename(a, name, Id("file " + name), Id("root " + name));
+    public static void Rename(EbxAsset a, string name, Guid file, Guid root) { a.SetFileGuid(file); dynamic r = a.RootObject; r.SetInstanceGuid(new AssetClassGuid(root, (int)r.GetInstanceGuid().InternalId)); r.Name = name; }
 
     void Add(string name, EbxAsset asset, params ResAssetEntry[] parts)
     {
@@ -105,7 +117,7 @@ sealed class ModelAssets
     static TexFile Usual(string end, string format) { var e = Am.GetEbxEntry(Picture + end); var t = e == null ? null : new TexFile(e); return t != null && t.Why() == null && t.Format == format ? t : throw new Exception("The game's files are not as expected."); }
 
     // The bundle's list of model looks, and the donor's row in it.
-    readonly EbxAssetEntry list; readonly object row;
+    EbxAssetEntry list; object row;
 
     public EbxAsset Texture(string name, uint slot, Pic pic)
     {

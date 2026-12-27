@@ -12,10 +12,10 @@ using Newtonsoft.Json;
 
 static class Maps
 {
-    public const int Format = 1;
+    public const int Format = 2;
     static AssetManager Am => Game.Am;
 
-    sealed class Entry { public string level, name, title, planet, description; public List<string> modes = new List<string>(); public int picture = -1; }
+    sealed class Entry { public string level, name, title, planet, description; public List<string> modes = new List<string>(), play = new List<string>(); public bool bare; public int picture = -1; } // play: ids of the modes a new planet can offer. bare: its land can be used without the scenery
 
     public static void List(string output)
     {
@@ -42,9 +42,22 @@ static class Maps
             dynamic mode = Am.GetEbx(e, true).RootObject; string name = T(mode.GameModeName); if (string.IsNullOrWhiteSpace(name)) continue;
             foreach (PointerRef l in mode.Levels) if (l.Type == PointerRefType.External && infos.TryGetValue(l.External.FileGuid, out Entry map) && !map.modes.Contains(name)) map.modes.Add(name);
         }
+        Game.Progress(70, "Reading game modes"); foreach (var m in maps.Values) { m.play = Play(m.level); m.bare = m.play.Count > 0 && NewMaps.Scenery(Am.GetEbxEntry(m.level)) != null; }
         File.WriteAllBytes(Path.ChangeExtension(output, ".bin"), data.ToArray());
         File.WriteAllText(output, JsonConvert.SerializeObject(new { format = Format, game = App.FileSystem.Head, pictures = images, maps = maps.Values }));
         Game.Progress(100, $"Found {maps.Count} maps");
+    }
+
+    // The modes that both the level and the menus know.
+    static Dictionary<string, HashSet<string>> offered;
+    public static List<string> Play(string level)
+    {
+        if (offered == null)
+        {
+            offered = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase); var names = new Dictionary<Guid, string>(); foreach (var e in Am.EnumerateEbx("LevelInformationAsset").Where(e => !e.IsAdded)) names[e.Guid] = (string)((dynamic)Am.GetEbx(e, true).RootObject).LevelId;
+            foreach (var e in Am.EnumerateEbx("GameModeInformationAsset")) { dynamic r = Am.GetEbx(e, true).RootObject; foreach (PointerRef p in r.Levels) if (p.Type == PointerRefType.External && names.TryGetValue(p.External.FileGuid, out var n)) { if (!offered.TryGetValue(n, out var l)) offered[n] = l = new HashSet<string>(); l.Add((string)r.GameModeId); } }
+        }
+        var about = Am.GetEbxEntry(level + "/description"); return about == null || !offered.TryGetValue(level, out var menu) ? new List<string>() : NewMaps.Modes(Am.GetEbx(about, true).RootObject).Where(m => menu.Contains(m) && !NewMaps.IsOffline(m)).ToList();
     }
 
     static int Picture(EbxAssetEntry entry, List<TextureInfo> images, MemoryStream output)

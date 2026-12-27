@@ -25,13 +25,20 @@ sealed partial class NewMaps
         public string path;                               // Custom/Levels/Bare_01/Bare_01
         public string from;                               // the level of the game it starts as
         public List<string> without = new List<string>(); // parts of that level to leave out, such as World_Content
-        public List<string> modes;                        // game modes offered in Kyber, by the names the game uses
+        public List<string> modes;                        // game modes offered, by the names the game uses
+        public string cover, about;                       // a picture (jpg) for Kyber, and a text for the menus
+        public string instead;                            // the level of the game whose place it takes in the menus
+        public bool menus = true;                         // offered in the menus of the game
     }
     public string title, description;
     public List<Map> maps = new List<Map>();
 
     // One of the game's own files that a new map loads too, or a new file.
-    sealed class Made { public Map Map; public EbxAssetEntry From; public BundleEntry Home, Bundle; public int HomeId, Id; public EbxAsset Level, Description, Registry, Info; public EbxAssetEntry InfoFrom; public HashSet<AssetEntry> Replaced = new HashSet<AssetEntry>(); }
+    sealed class Made
+    {
+        public Map Map; public EbxAssetEntry From, InfoFrom, Place; public EbxAsset Level, Description, Registry, Info; public Part Main; public List<Part> Parts = new List<Part>();
+        public Dictionary<AssetEntry, AssetEntry> Twins = new Dictionary<AssetEntry, AssetEntry>(); // a copy, and the file of the game it was made from
+    }
 
     const string Settings = "win32/gameplay/wrgameconfiguration", Listing = "KyberLevelDeclarationData";
     static AssetManager Am => Game.Am;
@@ -43,72 +50,46 @@ sealed partial class NewMaps
     public static void Run(string plan, string output)
     {
         var p = JsonConvert.DeserializeObject<NewMaps>(File.ReadAllText(plan)); if (p.maps.Count == 0) throw new Exception("There is no map to make.");
-        foreach (var m in p.maps) { Game.Progress(20, "Making " + m.name); p.Make(m); }
-        p.Announce(); Game.Progress(50, "Adding the maps to the menus"); p.Menus(); Game.Progress(60, "Checking the rules of the game"); foreach (var m in p.made) Check(m); p.CheckMenus();
-        Game.Progress(70, "Writing the mod"); string temp = output + ".tmp"; Directory.CreateDirectory(Path.GetDirectoryName(output));
+        foreach (var m in p.maps) { Game.Progress(20, "Making " + m.name); p.Make(m, new Edited()); }
+        p.Finish(output); Game.Progress(100, $"{p.maps.Count} new maps, {p.fresh.Count} new or changed files, {p.brought.Count} files of the game");
+    }
+
+    // An edited map, as a map of its own. Returns what to tell the user.
+    public static string Publish(EditFile input, Scene scene, Edited edited, string output)
+    {
+        var t = input.target; var level = Am.GetEbxEntry(scene.level); var map = new Map { from = level.Name, about = input.about }; if (scene.bare) map.without.Add(Scenery(level) ?? throw new Exception("The land of this map can't be used without its scenery.")); var play = Maps.Play(level.Name);
+        if (t?.kind == "new") { map.name = t.name; map.path = t.path; map.menus = t.menus; map.modes = t.modes; if (t.cover != null) map.cover = Path.Combine(input.files, Path.GetFileName(t.cover)); }
+        else
+        {
+            var place = Am.GetEbxEntry(t?.level ?? scene.level); if (place?.Type != "LevelData") throw new Exception(t.level + " is not a level of the game."); string key = KeyOf(place.Name);
+            map.name = input.title; map.path = $"Custom/Levels/{key}_Replaced/{key}_Replaced"; map.instead = place.Name; map.modes = play.Intersect(Maps.Play(place.Name)).ToList(); if (map.modes.Count == 0) throw new Exception($"{KeyOf(level.Name)} and {key} have no game mode in common, so one can't take the place of the other. Choose another map, or make a planet of its own.");
+        }
+        if (string.IsNullOrWhiteSpace(map.name) || map.name.Length > 60) throw new Exception("The planet needs a name of at most 60 letters."); var not = (map.modes ?? play).FirstOrDefault(x => !play.Contains(x)); if (not != null) throw new Exception($"{KeyOf(level.Name)} has no game mode {not}.");
+        var p = new NewMaps { title = input.title, description = input.description, maps = { map } }; Game.Progress(78, "Making " + map.name); p.Make(map, edited); p.Finish(output);
+        return p.everywhere.Count == 0 ? "" : $", {p.everywhere.Count} shared files also change on the original map";
+    }
+
+    void Finish(string output)
+    {
+        var p = this; p.Announce(); Game.Progress(82, "Adding the map to the menus"); p.Menus(); Game.Progress(84, "Checking the rules of the game"); foreach (var m in p.made) Check(m); p.CheckMenus();
+        Game.Progress(88, "Writing the mod"); string temp = output + ".tmp"; Directory.CreateDirectory(Path.GetDirectoryName(output));
         try
         {
             // Kyber looks for the list of maps only in mods of this category.
             new FrostyProject().WriteToMod(temp, new ModSettings { Title = p.title, Author = "Map editor", Category = "Map", Version = "1", Description = p.description ?? "", Link = "" }, false, CancellationToken.None);
-            byte[] listing = p.List(); AddListing(temp, listing); Game.Progress(90, "Checking the finished mod"); p.Verify(temp, listing);
+            byte[] listing = p.List(); AddListing(temp, listing); Game.Progress(94, "Checking the finished mod"); p.Verify(temp, listing);
             if (File.Exists(output)) File.Delete(output); File.Move(temp, output);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
-        Game.Progress(100, $"{p.maps.Count} new maps, {p.fresh.Count} new or changed files, {p.brought.Count} files of the game");
     }
 
     // ---- The level ----
 
-    void Make(Map map)
-    {
-        if (!Regex.IsMatch(map.path ?? "", "^[A-Za-z0-9_]+(/[A-Za-z0-9_]+)+$")) throw new Exception("The path of a new map can only have letters, numbers, _ and /.");
-        var m = new Made { Map = map, From = Am.GetEbxEntry(map.from) }; if (m.From?.Type != "LevelData") throw new Exception(map.from + " is not a level of the game.");
-        if (Am.GetEbxEntry(map.path) != null || Am.EnumerateBundles().Any(b => Hash(b.Name) == Hash("win32/" + map.path))) throw new Exception("There already is a map at " + map.path + ".");
-        m.Home = BundleOf("win32/" + m.From.Name); m.HomeId = Am.GetBundleId(m.Home); m.Bundle = Am.AddBundle("win32/" + map.path.ToLower(), BundleType.SubLevel, m.Home.SuperBundleId); m.Id = Am.GetBundleId(m.Bundle); made.Add(m);
-
-        m.Level = Copy(m, m.From, map.path); dynamic root = m.Level.RootObject;
-        var gone = new HashSet<Guid>();
-        foreach (string part in map.without)
-        {
-            string file = m.From.Name.Substring(0, m.From.Name.LastIndexOf('/') + 1) + part;
-            var o = m.Level.Objects.FirstOrDefault(x => x.GetType().Name == "SubWorldReferenceObjectData" && ((string)((dynamic)x).BundleName).Equals(file, StringComparison.OrdinalIgnoreCase)) ?? throw new Exception($"{map.from} has no part called {part}.");
-            foreach (var links in new[] { root.EventConnections, root.PropertyConnections, root.LinkConnections }) foreach (dynamic l in links) if (Points(l.Source, o) || Points(l.Target, o)) throw new Exception($"{part} can't be left out: other parts of the level use it.");
-            var list = (List<PointerRef>)root.Objects; if (list.RemoveAll(p => Points(p, o)) != 1) throw new Exception($"{part} can't be left out: it is not a plain part of the level.");
-            gone.Add((Guid)((dynamic)o).GetInstanceGuid().ExportedGuid);
-        }
-        Add(m, map.path, m.Level);
-        if (map.without.Count > 0 && m.Level.Objects.Count() != Am.GetEbx(m.From, true).Objects.Count() - map.without.Count) throw new Exception("Leaving out a part removed more than that part.");
-
-        // Files the game finds by the name of the level alone.
-        string low = map.path.ToLower(), was = m.From.Name.ToLower();
-        m.Registry = Copy(m, Own(was + "_networkregistry_win32"), low + "_networkregistry_Win32"); var online = (List<PointerRef>)((dynamic)m.Registry.RootObject).Objects;
-        for (int i = online.Count - 1; i >= 0; i--)
-        {
-            var e = online[i].External; if (online[i].Type != PointerRefType.External || e.FileGuid != m.From.Guid) continue;
-            if (gone.Contains(e.ClassGuid)) online.RemoveAt(i); else online[i] = new PointerRef(new EbxImportReference { FileGuid = m.Level.FileGuid, ClassGuid = e.ClassGuid });
-        }
-        Add(m, low + "_networkregistry_Win32", m.Registry);
-        Add(m, low + "/MeshVariationDb_Win32", Copy(m, Own(was + "/meshvariationdb_win32"), low + "/MeshVariationDb_Win32"));
-        string poses = "animations/antanimations/" + low + "_win32_antstate", from = "animations/antanimations/" + was + "_win32_antstate"; var data = Am.GetResEntry(from) ?? throw new Exception("The level has no animation file."); m.Replaced.Add(data);
-        byte[] raw = Game.ReadAll(Am.GetRes(data)); var res = Am.AddRes(poses, (ResourceType)data.ResType, (byte[])data.ResMeta.Clone(), raw, m.Id); res.ResRid = data.ResRid; fresh["res " + poses] = () => raw; // found by name, so its number is 0 like in the game
-        Add(m, poses, Copy(m, Own(from), poses));
-
-        Fill(m); Describe(m);
-    }
-
     static EbxAssetEntry Own(string name) => Am.GetEbxEntry(name) ?? throw new Exception("The level has no file " + name);
-    static EbxAsset Copy(Made m, EbxAssetEntry from, string name) { m.Replaced.Add(from); return ModelAssets.Copy(from, name); }
-    void Add(Made m, string name, EbxAsset asset, int? bundle = null)
+    void Add(string name, EbxAsset asset, params int[] bundles)
     {
         if (Am.GetEbxEntry(name) != null || Am.GetEbxEntry(asset.FileGuid) != null) throw new Exception("A new file has the same name as an existing one: " + name);
-        asset.Update(); Am.AddEbx(name, asset, bundle ?? m.Id); fresh["ebx " + name.ToLower()] = () => Game.Bytes(asset);
-    }
-
-    // Everything else in the level's own bundle is loaded unchanged with the new map as well.
-    void Fill(Made m)
-    {
-        foreach (var x in Records(m.Home)) { var c = Am.GetChunkEntry(x.id) ?? throw new Exception("A data file of the level is missing."); c.H32 = x.owner; c.FirstMip = x.mip; }
-        foreach (var e in Everything(m.HomeId)) if (!m.Replaced.Contains(e)) { e.AddToBundle(m.Id); brought.Add(Key(e)); }
+        asset.Update(); Am.AddEbx(name, asset, bundles); fresh["ebx " + name.ToLower()] = () => Game.Bytes(asset);
     }
     static IEnumerable<AssetEntry> Everything(int bundle) => Am.EnumerateEbx().Where(e => e.IsInBundle(bundle)).Cast<AssetEntry>().Concat(Am.EnumerateRes().Where(e => e.IsInBundle(bundle))).Concat(Am.EnumerateChunks().Where(e => e.IsInBundle(bundle))).ToList();
     static string Key(AssetEntry e) => e is EbxAssetEntry ? "ebx " + e.Name.ToLower() : e is ResAssetEntry ? "res " + e.Name.ToLower() : "chunk " + ((ChunkAssetEntry)e).Id;
@@ -119,16 +100,21 @@ sealed partial class NewMaps
     {
         DbObject b; var fs = App.FileSystem; var file = fs.GetManifestBundle(bundle.Name.ToLower())?.files[0] ?? throw new Exception("The level's file list was not found.");
         using (var reader = new NativeReader(new FileStream(fs.ResolvePath(file.file), FileMode.Open, FileAccess.Read))) using (var sb = new BinarySbReader(reader.CreateViewStream(file.offset, file.size), 0, null)) b = sb.ReadDbObject();
-        var left = new HashSet<Guid>(List(b.GetValue<DbObject>("chunks")).Select(c => c.GetValue<Guid>("id"))); int id = Am.GetBundleId(bundle); var files = new Dictionary<int, AssetEntry>(); var all = new List<(Guid, int, int)>();
+        var left = new HashSet<Guid>(List(b.GetValue<DbObject>("chunks")).Select(c => c.GetValue<Guid>("id"))); int id = Am.GetBundleId(bundle); var files = new Dictionary<int, AssetEntry>(); var all = new List<(Guid, int, int)>(); var starts = new HashSet<ulong>(left.Select(x => BitConverter.ToUInt64(x.ToByteArray(), 0)));
         foreach (var e in Am.EnumerateEbx().Where(e => e.IsInBundle(id))) files[Hash(e.Name)] = e; foreach (var e in Am.EnumerateRes().Where(e => e.IsInBundle(id))) files[Hash(e.Name)] = e;
         foreach (var notes in List(b.GetValue<DbObject>("chunkMeta")).GroupBy(n => n.GetValue<int>("h32")))
         {
             if (!files.TryGetValue(notes.Key, out var owner)) throw new Exception("The owner of a data file is unknown.");
-            byte[] data = owner is ResAssetEntry r ? Game.ReadAll(Am.GetRes(r)) : Game.Bytes(Am.GetEbx((EbxAssetEntry)owner, true)), part = new byte[16]; int count = 0, mip = Mip(notes.First());
-            for (int i = 0; i + 16 <= data.Length; i++) { Buffer.BlockCopy(data, i, part, 0, 16); var x = new Guid(part); if (!left.Remove(x)) continue; all.Add((x, notes.Key, mip)); count++; }
+            byte[] data = Original(owner), part = new byte[16]; int count = 0, mip = Mip(notes.First());
+            for (int i = 0; i + 16 <= data.Length; i++) { if (!starts.Contains(BitConverter.ToUInt64(data, i))) continue; Buffer.BlockCopy(data, i, part, 0, 16); var x = new Guid(part); if (!left.Remove(x)) continue; all.Add((x, notes.Key, mip)); count++; }
             if (count != notes.Count() || notes.Any(n => Mip(n) != mip)) throw new Exception("The data files of " + owner.Name + " could not be matched.");
         }
         if (left.Count > 0) throw new Exception("A data file of the level has no owner."); return all;
+    }
+    // The file as the game has it, also when it was changed.
+    static byte[] Original(AssetEntry e)
+    {
+        var changed = e.ModifiedEntry; e.ModifiedEntry = null; try { return e is ResAssetEntry r ? Game.ReadAll(Am.GetRes(r)) : Game.Bytes(Am.GetEbx((EbxAssetEntry)e, true)); } finally { e.ModifiedEntry = changed; }
     }
     static int Mip(DbObject note) { var meta = note.GetValue<DbObject>("meta"); return meta != null && meta.HasValue("firstMip") ? meta.GetValue<int>("firstMip") : -1; }
     static List<DbObject> List(DbObject o) { var l = new List<DbObject>(); if (o != null) foreach (DbObject x in o) l.Add(x); return l; }
@@ -143,10 +129,10 @@ sealed partial class NewMaps
         for (int i = 0; i < d.Bundles.Count; i++) { dynamic b = d.Bundles[i]; if (!((string)b.Name).Equals(m.From.Name, StringComparison.OrdinalIgnoreCase)) continue; b.Name = Text(b.Name, m.Map.path); d.Bundles[i] = b; found++; }
         if (found != 1) throw new Exception("The description of the level has an unknown layout.");
         var can = Modes(d); m.Map.modes = m.Map.modes ?? can; var not = m.Map.modes.FirstOrDefault(x => !can.Contains(x)); if (not != null) throw new Exception($"{m.Map.from} has no game mode {not}.");
-        Add(m, name, m.Description, Am.GetBundleId(BundleOf(Settings)));
+        Add(name, m.Description, Am.GetBundleId(BundleOf(Settings)));
     }
     static dynamic Text(object like, string value) => like is CString ? (object)new CString(value) : value;
-    static List<string> Modes(dynamic description) { var l = new List<string>(); foreach (dynamic c in description.Categories) if ((string)c.Category == "GameMode") foreach (var x in c.Mode) l.Add(x.ToString()); return l; }
+    public static List<string> Modes(dynamic description) { var l = new List<string>(); foreach (dynamic c in description.Categories) if ((string)c.Category == "GameMode") foreach (var x in c.Mode) l.Add(x.ToString()); return l; }
 
     void Announce()
     {
@@ -155,7 +141,7 @@ sealed partial class NewMaps
     }
 
     // The list of maps for Kyber. It reads one byte per letter, so other letters are written as \u codes.
-    byte[] List() => Encoding.ASCII.GetBytes(JsonConvert.SerializeObject(new { version = 1, maps = maps.Select(m => new { name = m.name, id = m.path, image = "", supportedModes = m.modes }), modes = new object[0] }, new JsonSerializerSettings { StringEscapeHandling = StringEscapeHandling.EscapeNonAscii }));
+    byte[] List() => Encoding.ASCII.GetBytes(JsonConvert.SerializeObject(new { version = 1, maps = maps.Select(m => new { name = m.name, id = m.path, image = m.cover == null ? "" : Convert.ToBase64String(File.ReadAllBytes(m.cover)), supportedModes = m.modes }), modes = new object[0] }, new JsonSerializerSettings { StringEscapeHandling = StringEscapeHandling.EscapeNonAscii }));
 
     // Kyber only finds the list as the sixth part of a mod, after the icon and four pictures. Frosty's writer has no way to put it there.
     static void AddListing(string file, byte[] listing)
@@ -222,45 +208,56 @@ sealed partial class NewMaps
         dynamic d = m.Description.RootObject, level = m.Level.RootObject; string low = m.Map.path.ToLower();
         if ((Guid)d.LevelGuid != m.Level.RootInstanceGuid || (string)d.LevelName != m.Map.path || (string)level.Name != m.Map.path) throw Crash("the description names another level");
         if (!((IEnumerable<Guid>)((dynamic)Am.GetEbx(Own("LevelListReport")).RootObject).BuiltLevels).Contains(m.Description.FileGuid)) throw Crash("it is not on the list of levels");
-        foreach (string n in new[] { low, low + "_networkregistry_win32", low + "/meshvariationdb_win32", "animations/antanimations/" + low + "_win32_antstate" }) if (!In(Own(n)).SequenceEqual(new[] { m.Id })) throw Crash(n + " would not load");
+        foreach (string n in new[] { low, low + "_networkregistry_win32", low + "/meshvariationdb_win32", Poses + low + "_win32_antstate" }) if (!In(Own(n)).SequenceEqual(new[] { m.Main.Id })) throw Crash(n + " would not load");
 
-        // The new bundle holds the same files as the original one, except for the copies.
-        var old = Everything(m.HomeId); var now = new HashSet<AssetEntry>(Everything(m.Id)); int copies = m.Replaced.Count;
-        if (now.Count != old.Count() || old.Count(e => !now.Contains(e)) != copies || m.Replaced.Any(now.Contains)) throw Crash("its files are not complete");
-        foreach (ChunkAssetEntry c in now.Where(e => e is ChunkAssetEntry)) if (c.H32 == 0) throw Crash("a data file has no owner");
-        foreach (var r in now.OfType<ResAssetEntry>().Where(r => r.ResType == (uint)ResourceType.Texture))
-        {
-            var head = Game.ReadAll(Am.GetRes(r)); var id = new byte[16]; Buffer.BlockCopy(head, 32, id, 0, 16); var c = Am.GetChunkEntry(new Guid(id));
-            if (c != null && now.Contains(c) && c.H32 != Fnv1.HashString(r.Name.ToLower())) throw Crash("the picture " + r.Name + " has the wrong data");
-        }
-
-        // Whatever a file refers to is in the new bundle, or the original level did not have it there either.
-        var loaded = new HashSet<int> { m.Id }; foreach (dynamic b in d.Bundles) loaded.Add(Am.GetBundleId(BundleOf("win32/" + (string)b.Name)));
-        var before = new HashSet<int>(loaded.Where(b => b != m.Id)) { m.HomeId }; var twin = new Dictionary<Guid, Guid> { [m.Level.FileGuid] = m.From.Guid };
+        var always = new HashSet<int>(); foreach (dynamic b in d.Bundles) if (!((string)b.Name).Equals(m.Map.path, StringComparison.OrdinalIgnoreCase)) always.Add(Am.GetBundleId(BundleOf("win32/" + (string)b.Name)));
+        var first = m.Twins.GroupBy(t => t.Value).ToDictionary(g => g.Key, g => g.Single().Key); var guids = m.Twins.Where(t => t.Key is EbxAssetEntry).ToDictionary(t => ((EbxAssetEntry)t.Key).Guid, t => ((EbxAssetEntry)t.Value).Guid);
+        var originals = new HashSet<Guid>(guids.Values);
         bool There(Guid id, HashSet<int> bundles) { var e = Am.GetEbxEntry(id); return e != null && In(e).Any(bundles.Contains); }
-        foreach (var e in now.OfType<EbxAssetEntry>()) foreach (var id in Am.GetEbx(e).Dependencies) if (!There(id, loaded) && There(twin.TryGetValue(id, out var t) ? t : id, before)) throw Crash(e.Name + " needs " + (Am.GetEbxEntry(id)?.Name ?? "a missing file") + ", which would not load");
-
+        foreach (var p in m.Parts)
+        {
+            // The new bundle holds the same files as the original one, with the copies in place of what they were made from.
+            var now = new HashSet<AssetEntry>(Everything(p.Id)); var want = new HashSet<AssetEntry>(Everything(p.HomeId).Select(e => first.TryGetValue(e, out var copy) ? copy : e).Concat(p.Carried)); if (!now.SetEquals(want)) throw Crash("the files of " + p.Name + " are not complete");
+            if (now.Any(first.ContainsKey) || Everything(p.HomeId).Any(m.Twins.ContainsKey)) throw Crash("the original level and the new map are mixed up");
+            foreach (string end in new[] { "", "_networkregistry_win32", "/meshvariationdb_win32" }) if (Am.GetEbxEntry(p.Name + end) != null && !now.Contains(Am.GetEbxEntry(p.Bundle.Name.Substring(6) + end))) throw Crash(p.Name + end + " would not be found");
+            foreach (ChunkAssetEntry c in now.OfType<ChunkAssetEntry>()) if (Owner(c) == 0) throw Crash("a data file has no owner");
+            foreach (var r in now.OfType<ResAssetEntry>().Where(r => r.ResType == (uint)ResourceType.Texture))
+            {
+                var head = Game.ReadAll(Am.GetRes(r)); var id = new byte[16]; Buffer.BlockCopy(head, 32, id, 0, 16); var c = Am.GetChunkEntry(new Guid(id));
+                if (c != null && now.Contains(c) && Owner(c) != Fnv1.HashString(r.Name.ToLower())) throw Crash("the picture " + r.Name + " has the wrong data");
+            }
+            // Whatever a file refers to is in the new bundle, or the original level did not have it there either.
+            var loaded = new HashSet<int>(always) { m.Main.Id, p.Id }; var before = new HashSet<int>(always) { m.Main.HomeId, p.HomeId };
+            foreach (var e in now.OfType<EbxAssetEntry>()) foreach (var id in e.HasModifiedData ? Am.GetEbx(e).Dependencies : e.EnumerateDependencies())
+            {
+                if (originals.Contains(id)) throw Crash(e.Name + " still refers to the original level");
+                if (!There(id, loaded) && There(guids.TryGetValue(id, out var t) ? t : id, before)) throw Crash(e.Name + " needs " + (Am.GetEbxEntry(id)?.Name ?? "a missing file") + ", which would not load");
+            }
+        }
         var ids = new HashSet<Guid>(m.Level.Objects.Select(o => (Guid)((dynamic)o).GetInstanceGuid().ExportedGuid));
-        foreach (PointerRef p in ((dynamic)m.Registry.RootObject).Objects) if (p.External.FileGuid == m.From.Guid || (p.External.FileGuid == m.Level.FileGuid && !ids.Contains(p.External.ClassGuid))) throw Crash("its list of online objects names one that is not there");
-        foreach (var o in m.Level.Objects.Where(o => o.GetType().Name == "SubWorldReferenceObjectData")) BundleOf("win32/" + (string)((dynamic)o).BundleName);
+        foreach (PointerRef p in ((dynamic)m.Registry.RootObject).Objects) if (p.External.FileGuid == m.Level.FileGuid && !ids.Contains(p.External.ClassGuid)) throw Crash("its list of online objects names one that is not there");
+        var moved = m.Parts.ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase);
+        foreach (var e in m.Twins.Keys.OfType<EbxAssetEntry>().Where(e => e.Type == "LevelData" || e.Type == "SubWorldData")) foreach (var o in Am.GetEbx(e).Objects.Where(o => o.GetType().Name == "SubWorldReferenceObjectData")) { string n = (string)((dynamic)o).BundleName; if (moved.ContainsKey(n)) throw Crash("it would load " + n + " of the original level"); if (n != "") BundleOf("win32/" + n); }
     }
+    static int Owner(ChunkAssetEntry c) => c.ModifiedEntry != null ? c.ModifiedEntry.H32 : c.H32;
 
     void Verify(string file, byte[] listing)
     {
         using (var reader = new FrostyModReader(new FileStream(file, FileMode.Open, FileAccess.Read)))
         {
-            reader.ReadModDetails(); var all = reader.ReadResources(); var left = new HashSet<string>(fresh.Keys.Concat(brought).Concat(made.Select(m => "bundle " + m.Bundle.Name.ToLower())));
+            reader.ReadModDetails(); var all = reader.ReadResources(); var left = new HashSet<string>(fresh.Keys.Concat(brought).Concat(made.SelectMany(m => m.Parts).Select(p => "bundle " + p.Bundle.Name.ToLower())));
             if (all[5].Type != ModResourceType.Embedded || all[5].Name != Listing || !reader.GetResourceData(all[5]).SequenceEqual(listing)) throw new Exception("Kyber would not find the list of maps.");
-            foreach (var m in made)
+            foreach (var p in made.SelectMany(m => m.Parts))
             {
-                var numbers = new HashSet<ulong>(); int bundle = Hash(m.Bundle.Name);
+                var numbers = new HashSet<ulong>(); int bundle = Hash(p.Bundle.Name);
                 foreach (var r in all.Where(r => r.Type == ModResourceType.Res && r.AddedBundles.Contains(bundle))) if (!numbers.Add(Am.GetResEntry(r.Name).ResRid) && r.IsModified) throw Crash("Kyber would mix up " + r.Name + " with another file");
             }
             foreach (var r in all)
             {
                 if (r.Type == ModResourceType.Embedded) continue; string key = r.Type.ToString().ToLower() + " " + r.Name.ToLower(); if (!left.Remove(key)) throw new Exception("The mod holds something unexpected: " + key); if (r.Type == ModResourceType.Bundle) continue;
                 AssetEntry e = r.Type == ModResourceType.Ebx ? Am.GetEbxEntry(r.Name) : r.Type == ModResourceType.Res ? (AssetEntry)Am.GetResEntry(r.Name) : Am.GetChunkEntry(new Guid(r.Name));
-                if (!new HashSet<int>(r.AddedBundles).SetEquals(e.AddedBundles.Select(b => Hash(Am.GetBundleEntry(b).Name)))) throw new Exception("A file would not load with the new map: " + key);
+                var into = new HashSet<int>(e.AddedBundles.Select(b => Hash(Am.GetBundleEntry(b).Name))); if (e is ChunkAssetEntry && e.IsAdded && e.ModifiedEntry.AddToChunkBundle) into.Add(Hash("chunks")); // large pictures are streamed from the general list
+                if (!into.SetEquals(r.AddedBundles)) throw new Exception("A file would not load with the new map: " + key);
                 if (r.IsModified != fresh.ContainsKey(key)) throw new Exception("The mod does not match the new map: " + key); if (!r.IsModified) continue;
                 byte[] raw; if (r.HasHandler != (e.Type == TextType)) throw new Exception("The mod does not match the new map: " + key); if (r.HasHandler) { if (r.Handler != Hash(TextType) || !reader.GetResourceData(r).SequenceEqual(fresh[key]())) throw new Exception("The mod does not match the new map: " + key); continue; }
                 using (var cas = new CasReader(new MemoryStream(reader.GetResourceData(r)))) raw = cas.Read();
