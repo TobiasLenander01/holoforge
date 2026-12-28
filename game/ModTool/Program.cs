@@ -103,7 +103,7 @@ static class Game
         App.Logger = new Log();
         ProfilesLibrary.Initialize(new Profile[0]);
         if (!ProfilesLibrary.Initialize("starwarsbattlefrontii")) throw new Exception("Battlefront II profile not found.");
-        TypeLibrary.Initialize();
+        TypeLibrary.Initialize(); FieldOrder.Keep();
         App.PluginManager = new PluginManager(App.Logger, PluginManagerType.Editor);
         // Frosty expects settings to be loaded. Give it empty ones in memory, never the user's own file.
         typeof(Config).GetProperty("Current").SetValue(null, Activator.CreateInstance(typeof(Config), true));
