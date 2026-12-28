@@ -17,6 +17,12 @@ test('a planet keeps its id and its settings when it gets another name or anothe
   assert.throws(() => newPlanet({ name: ' ' }, { play }), /name/); assert.throws(() => newPlanet({ name: 'A' }, { play: [] }), /yet/); assert.throws(() => newPlanet({ name: 'A', modes: ['Mode1'] }, { play }), /no mode "Mode1"/); assert.throws(() => newPlanet({ name: 'A', modes: [] }, { play }), /at least one/);
   assert.deepEqual(forExport({ kind: 'replace', level: 'A/B', planet: a }), { kind: 'replace', level: 'A/B' }); for (const m of Object.values(MODES)) assert.ok(m.name); assert.deepEqual(sortModes(['Zz', 'Mode9', 'Blast', 'Blast']), ['Blast', 'Mode9', 'Zz']);
 });
+test('the places of a planet get names, and only names that make sense', () => {
+  const play = ['Mode1'], a = newPlanet({ name: 'A', places: { area: ' Thawing  Forest ', B: 'Pine Ridge', A: 'Boulder Field' } }, { play }); assert.deepEqual(a.places, { A: 'Boulder Field', B: 'Pine Ridge', area: 'Thawing Forest' }); assert.deepEqual(Object.keys(a.places), ['A', 'B', 'area']);
+  const b = newPlanet({ name: 'Other', places: { B: null, C: 'Clearing' } }, { play, old: a }); assert.deepEqual(b.places, { A: 'Boulder Field', C: 'Clearing', area: 'Thawing Forest' }); assert.deepEqual(newPlanet({ menus: false }, { play, old: b }).places, b.places); assert.ok(!('places' in newPlanet({ places: null }, { play, old: b }))); assert.ok(!('places' in newPlanet({ name: 'A' }, { play })));
+  for (const [places, why] of [[{ Z: 'x' }, /no place "Z"/], [{ A: ' ' }, /needs a name/], [{ A: 5 }, /needs a name/], [{ A: 'x'.repeat(41) }, /longer than 40/], ['x', /needs names/], [[], /needs names/]]) assert.throws(() => newPlanet({ name: 'A', places }, { play }), why);
+  assert.deepEqual(checkTarget(JSON.parse(JSON.stringify(a))), a); assert.deepEqual(forExport(a).places, a.places); for (const places of ['x', { Z: 'x' }, { A: '' }, { A: ' x' }, { A: 1 }, []]) assert.equal(checkTarget({ ...a, places }), null);
+});
 test('projects remember their base and their target, and refuse nonsense', () => {
   const p = new Project({ level: 'Levels/A', game: 7, count: 10, base: 'bare', target: newPlanet({ name: 'My planet' }, { play: ['Blast'] }) }), text = JSON.stringify(p), raw = JSON.parse(text); assert.equal(raw.version, 2); assert.equal(raw.base, 'bare'); assert.equal(JSON.stringify(Project.parse(raw)), text);
   const plain = JSON.parse(JSON.stringify(new Project({ level: 'Levels/A', game: 7, count: 10 }))); assert.ok(!('base' in plain) && !('target' in plain)); assert.equal(JSON.stringify(Project.parse(plain)), JSON.stringify(plain));
@@ -62,6 +68,17 @@ test('commands make new land that carries objects, and choose where the mod goes
   const file = path.join(w.dir, 'front.jpg'); await fs.writeFile(file, JPG); r = (await w.run2(more, { do: 'target', planet: 'Test', cover: file })).results; assert.deepEqual(r[0].target, { kind: 'new', name: 'Test', path: pathOf('Test_2'), modes: ['Blast', 'Mode9'], menus: true, cover: 'front.jpg' }); assert.ok(await fs.stat(path.join(w.files, 'front.jpg')));
   await w.run2(more, { do: 'target', replace: 'hoth_01' }); assert.equal(w.raw.target.level, 'Levels/MP/Hoth_01/Hoth_01'); await w.run2(more, { do: 'target', planet: 'Renamed', menus: false }); assert.deepEqual([w.raw.target.path, w.raw.target.cover, w.raw.target.menus], [pathOf('Test_2'), 'front.jpg', false]); await w.run2(more, { do: 'target', modes: ['Blast'] }); assert.deepEqual(w.raw.target.modes, ['Blast']); await w.run2(more, { do: 'target', replace: 'original' }); assert.equal(w.raw.target.level, 'L');
   await fs.writeFile(file, JPG.subarray(0, 8)); for (const [c, text] of [[{ planet: 'A', cover: file }, /1920/], [{}, /planet/], [{ planet: 'A', replace: 'hoth_01' }, /either/], [{ replace: 'nowhere' }, /no map/], [{ planet: 'A', modes: ['Mode1'] }, /no mode/]]) { w.raw.target = undefined; await assert.rejects(w.run2(more, { do: 'target', ...c }), text); }
+});
+
+// Heights and paint made by another program, water of one kind, and scenery for far away.
+test('land from another program: heights, paint and one kind of water', async (t) => {
+  const w = await world(t), put = async (n, b) => { const f = path.join(w.dir, n); await fs.writeFile(f, b); return f; }, spot = path.join(w.folder, 'scene.json'), scene = JSON.parse(await fs.readFile(spot)); scene.bare = true; scene.features.water.bodies = [{ name: 'Sea' }, { name: 'Water' }]; await fs.writeFile(spot, JSON.stringify(scene));
+  const h = new Float32Array(41 * 41).fill(25); h[0] = NaN; const land = await put('land.f32', Buffer.from(h.buffer)), paint = Buffer.alloc(12 + 24 + 8); paint.write('HFPT', 0, 'latin1'); paint.writeInt32LE(1, 4); paint.writeInt32LE(1, 8); [0, 0, 100].forEach((v, i) => paint.writeFloatLE(v, 12 + 4 * i)); [2, 2, 2].forEach((v, i) => paint.writeInt32LE(v, 24 + 4 * i));
+  const mask = await put('snow.bin', paint), heights = { do: 'heights', file: land, x: 30, z: 30, wide: 41, long: 41 }; await assert.rejects(w.run({ do: 'paint', file: mask }), /Shape the ground first/);
+  const r = (await w.run(heights, { do: 'height', at: [50, 50] }, { do: 'find', name: 'crate' }, { do: 'paint', file: mask, tile: 5, grass: 0.5 }, { do: 'water', only: 'Sea' })).results; assert.ok(Math.abs(r[1].heights[0] - 25) < 0.01); assert.ok(Math.abs(r[2].objects[0].at[1] - 25) < 0.01);
+  assert.deepEqual(w.raw.features.ground.paint, { file: 'paint.bin', tile: 5, grass: 0.5 }); assert.deepEqual(w.raw.features.water, { only: 'Sea' }); assert.deepEqual(await fs.readFile(path.join(w.files, 'paint.bin')), paint);
+  await w.run({ do: 'shape', brush: 'raise', at: [50, 50], radius: 10, metres: 1 }); assert.equal(w.raw.features.ground.paint.file, 'paint.bin'); await w.run({ do: 'paint', file: null }, { do: 'water', only: null }); assert.equal(w.raw.features.ground.paint, undefined); assert.equal(w.raw.features.water, undefined);
+  for (const [c, text] of [[{ ...heights, wide: 40 }, /bytes/], [{ do: 'paint', file: land }, /not a paint file/], [{ do: 'water', only: 'Lava' }, /Sea, Water/]]) await assert.rejects(w.run(c), text);
 });
 
 const LEVEL = 'Levels/MP/Test_01/Test_01', MAP = 'levels-mp-test-01-test-01';

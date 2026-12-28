@@ -8,7 +8,7 @@ sealed class GroundColour
 {
     sealed class Picture { public float x0, z0, size; public int at; }
 
-    readonly byte[] d; readonly int side, edge, end; readonly List<Picture> pictures = new List<Picture>(); int at, nodes;
+    readonly byte[] d; readonly int side, edge, end, block; readonly List<Picture> pictures = new List<Picture>(); int at, nodes; // block: bytes for 4 x 4 pixels. Most maps keep 8 bytes of transparency before the 8 of the colours, some only the colours
     static Exception Unknown() => new Exception("The colours of this ground are stored in a way the editor does not know.");
     int I(int p) => BitConverter.ToInt32(d, p); float F(int p) => BitConverter.ToSingle(d, p); float Step(Picture p) => p.size / (side - 2 * edge);
 
@@ -16,20 +16,66 @@ sealed class GroundColour
     public GroundColour(byte[] file, int start)
     {
         d = file; if (start + 80 > d.Length || d[start] != 2) throw Unknown(); end = start + 5 + I(start + 1); side = I(start + 5); edge = I(start + 9); if (end > d.Length || side < 16 || side > 4096 || side % 4 != 0 || edge < 0 || edge > 16) throw Unknown();
-        int box = Enumerable.Range(start + 17, 40).Where(p => F(p) < -100 && F(p + 4) == F(p) && F(p + 8) == -F(p) && F(p + 12) == -F(p)).DefaultIfEmpty(-1).First(); if (box < 0) throw Unknown(); at = box + 32; Read(F(box), F(box + 4), F(box + 8) - F(box)); if (at != end || nodes != I(box + 24) || pictures.Count != I(box + 28)) throw Unknown();
+        int box = Enumerable.Range(start + 17, 40).Where(p => F(p) < -100 && F(p + 4) == F(p) && F(p + 8) == -F(p) && F(p + 12) == -F(p)).DefaultIfEmpty(-1).First(); if (box < 0) throw Unknown(); foreach (int size in new[] { 16, 8 })
+        {
+            block = size; at = box + 32; nodes = 0; pictures.Clear(); bool fits; try { Read(F(box), F(box + 4), F(box + 8) - F(box)); fits = at == end && nodes == I(box + 24) && pictures.Count == I(box + 28); } catch (Exception) when (size == 16) { fits = false; }
+            if (fits) return;
+        }
+        throw Unknown();
     }
 
     void Read(float x, float z, float size)
     {
-        nodes++; if (at + 4 > end || d[at] > 1 || d[at + 1] > 1) throw Unknown(); bool has = d[at + 1] == 1; at += 3; if (has) { pictures.Add(new Picture { x0 = x, z0 = z, size = size, at = at }); at += side * side; if (at >= end) throw Unknown(); } // 4 x 4 pixels take 16 bytes, so one byte per pixel
+        nodes++; if (at + 4 > end || d[at] > 1 || d[at + 1] > 1) throw Unknown(); bool has = d[at + 1] == 1; at += 3; if (has) { pictures.Add(new Picture { x0 = x, z0 = z, size = size, at = at }); at += side / 4 * (side / 4) * block; if (at >= end) throw Unknown(); }
         if (d[at] > 1) throw Unknown(); if (d[at++] == 0) return; float h = size / 2; Read(x, z, h); Read(x + h, z, h); Read(x + h, z + h, h); Read(x, z + h, h); // going round
     }
 
     // The two colours of a block, and those in between.
-    static void Palette(byte[] d, int p, float[] to)
+    void Palette(byte[] d, int p, float[] to)
     {
         for (int k = 0; k < 2; k++) { int v = BitConverter.ToUInt16(d, p + 2 * k); to[k * 3] = (v >> 11) * 255f / 31; to[k * 3 + 1] = (v >> 5 & 63) * 255f / 63; to[k * 3 + 2] = (v & 31) * 255f / 31; }
         for (int c = 0; c < 3; c++) { to[6 + c] = (2 * to[c] + to[3 + c]) / 3; to[9 + c] = (to[c] + 2 * to[3 + c]) / 3; }
+        if (block == 8 && BitConverter.ToUInt16(d, p) <= BitConverter.ToUInt16(d, p + 2)) for (int c = 0; c < 3; c++) { to[6 + c] = (to[c] + to[3 + c]) / 2; to[9 + c] = 0; } // without transparency, the order of the two says how to mix them
+    }
+
+    static readonly int[] uneven = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 }; // spreads what is left over, so soft colours show no steps
+    void Store(int q, float[] pixels, float[] palette)
+    {
+        int first = 0, second = 0; for (int k = 0; k < 3; k++) { int most = k == 1 ? 63 : 31, shift = k == 0 ? 11 : k == 1 ? 5 : 0; float low = 255, high = 0; for (int i = 0; i < 16; i++) { low = Math.Min(low, pixels[i * 3 + k]); high = Math.Max(high, pixels[i * 3 + k]); } first |= Math.Min(most, (int)Math.Ceiling(high / 255 * most - 1e-3)) << shift; second |= Math.Max(0, (int)Math.Floor(low / 255 * most + 1e-3)) << shift; }
+        d[q] = (byte)first; d[q + 1] = (byte)(first >> 8); d[q + 2] = (byte)second; d[q + 3] = (byte)(second >> 8); Palette(d, q, palette); float dx = palette[0] - palette[3], dy = palette[1] - palette[4], dz = palette[2] - palette[5], len = dx * dx + dy * dy + dz * dz;
+        for (int z = 0; z < 4; z++) { int bits = 0; for (int x = 0; x < 4; x++) { int i = z * 4 + x; float t = len == 0 ? 0 : ((pixels[i * 3] - palette[3]) * dx + (pixels[i * 3 + 1] - palette[4]) * dy + (pixels[i * 3 + 2] - palette[5]) * dz) / len; int n = Math.Max(0, Math.Min(3, (int)Math.Floor(t * 3 + (uneven[i] + 0.5f) / 16))); bits |= (n == 3 ? 0 : n == 2 ? 2 : n == 1 ? 3 : 1) << 2 * x; } d[q + 4 + z] = (byte)bits; }
+    }
+
+    // The colour the plan wants at a place: that of the bottom, and over it those of the other layers as strong as they are painted.
+    static void Wanted(PaintPlan plan, double x, double z, float[] to)
+    {
+        float tone = 0.9f + 0.2f * (GroundPaint.Patches(x, z, 1) - 0.3f) / 0.7f; for (int c = 0; c < 3; c++) to[c] = plan.colours[0][c] * tone;
+        foreach (int k in Enumerable.Range(0, plan.tops.Length).OrderBy(i => plan.tops[i])) { float s = plan.Strength(k, x, z); if (s > 0) for (int c = 0; c < 3; c++) to[c] += (plan.colours[k + 1][c] - to[c]) * s; }
+    }
+
+    // Colours for ground that is painted by the project, over the whole map.
+    public void Paint(PaintPlan plan)
+    {
+        System.Threading.Tasks.Parallel.ForEach(pictures, p =>
+        {
+            float step = Step(p); int n = Math.Max(1, Math.Min(4, (int)Math.Ceiling(step / 4))); var pixels = new float[48]; var palette = new float[12]; var one = new float[3];
+            for (int bz = 0; bz < side / 4; bz++) for (int bx = 0; bx < side / 4; bx++)
+            {
+                Array.Clear(pixels, 0, 48); for (int i = 0; i < 16; i++) for (int j = 0; j < n * n; j++) { Wanted(plan, p.x0 + (bx * 4 + i % 4 - edge + (j % n + 0.5) / n) * step, p.z0 + (bz * 4 + i / 4 - edge + (j / n + 0.5) / n) * step, one); for (int c = 0; c < 3; c++) pixels[i * 3 + c] += one[c] / (n * n); }
+                Store(p.at + (bz * (side / 4) + bx) * block + block - 8, pixels, palette);
+            }
+        });
+    }
+
+    // Only colours may differ, and they have to be the wanted ones. Returns the average difference, 0..255.
+    public static double CheckPainted(byte[] was, byte[] now, int start, PaintPlan plan)
+    {
+        var bad = new Exception("The colours of the ground could not be changed safely, so no mod was made."); var a = new GroundColour(was, start); var b = new GroundColour(now, start); if (was.Length != now.Length || a.block != b.block || a.pictures.Count != b.pictures.Count) throw bad; int p = 0, wide = a.side / 4;
+        foreach (var s in a.pictures) { for (; p < s.at; p++) if (was[p] != now[p]) throw bad; for (int i = 0; i < wide * wide; i++, p += a.block) for (int k = 0; k < a.block - 8; k++) if (was[p + k] != now[p + k]) throw bad; }
+        for (; p < was.Length; p++) if (was[p] != now[p]) throw bad;
+        float small = b.pictures.Min(s => s.size); double off = 0; long count = 0; var palette = new float[12]; var one = new float[3];
+        foreach (var s in b.pictures.Where(s => s.size == small)) for (int i = 0; i < 400; i++) { int x = b.edge + i % 20 * 12 + i / 20 % 4, z = b.edge + i / 20 * 12 + i % 4, q = s.at + (z / 4 * wide + x / 4) * b.block + b.block - 8; b.Palette(now, q, palette); int c = 3 * (now[q + 4 + z % 4] >> x % 4 * 2 & 3); Wanted(plan, s.x0 + (x - b.edge + 0.5) * b.Step(s), s.z0 + (z - b.edge + 0.5) * b.Step(s), one); for (int k = 0; k < 3; k++) off += Math.Abs(palette[c + k] - one[k]); count += 3; }
+        if (off / count > 8) throw bad; return off / count;
     }
 
     // Returns how many blocks got other colours.
@@ -43,7 +89,7 @@ sealed class GroundColour
                 float r = 0, g = 0, b = 0; int n = 0; for (int k = 0; k < 16; k++)
                 {
                     float wx = x0 + x * cell + 2 + k % 4 * 4, wz = z0 + z * cell + 2 + k / 4 * 4; if (wx < p.x0 || wz < p.z0 || wx >= p.x0 + p.size || wz >= p.z0 + p.size) continue;
-                    int px = edge + (int)((wx - p.x0) / step), pz = edge + (int)((wz - p.z0) / step), q = p.at + (pz / 4 * (side / 4) + px / 4) * 16 + 8; Palette(d, q, palette); int c = 3 * (d[q + 4 + pz % 4] >> px % 4 * 2 & 3); r += palette[c]; g += palette[c + 1]; b += palette[c + 2]; n++;
+                    int px = edge + (int)((wx - p.x0) / step), pz = edge + (int)((wz - p.z0) / step), q = p.at + (pz / 4 * (side / 4) + px / 4) * block + block - 8; Palette(d, q, palette); int c = 3 * (d[q + 4 + pz % 4] >> px % 4 * 2 & 3); r += palette[c]; g += palette[c + 1]; b += palette[c + 2]; n++;
                 }
                 if (n == 0) continue; int i = z * nx + x; soft[i * 3] = r / n; soft[i * 3 + 1] = g / n; soft[i * 3 + 2] = b / n; known[i] = 1;
             }
@@ -58,17 +104,15 @@ sealed class GroundColour
             return (At(i, j) * (1 - u) + At(i + 1, j) * u) * (1 - v) + (At(i, j + 1) * (1 - u) + At(i + 1, j + 1) * u) * v;
         }
 
-        int changed = 0; var pixels = new float[48]; int[] uneven = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 }; // spreads what is left over, so soft colours show no steps
+        int changed = 0; var pixels = new float[48];
         foreach (var p in pictures)
         {
             float step = Step(p), out_ = edge * step; if (p.x0 - out_ > land.x0 + land.nx * NewLand.Cell || p.z0 - out_ > land.z0 + land.nz * NewLand.Cell || p.x0 + p.size + out_ < land.x0 || p.z0 + p.size + out_ < land.z0) continue;
             for (int bz = 0; bz < side / 4; bz++) for (int bx = 0; bx < side / 4; bx++)
             {
-                double X(int i) => p.x0 + (bx * 4 + i - edge + 0.5) * step; double Z(int i) => p.z0 + (bz * 4 + i - edge + 0.5) * step; bool any = false; int q = p.at + (bz * (side / 4) + bx) * 16 + 8; if (X(3) < land.x0 || X(0) > land.x0 + land.nx * NewLand.Cell || Z(3) < land.z0 || Z(0) > land.z0 + land.nz * NewLand.Cell) continue;
+                double X(int i) => p.x0 + (bx * 4 + i - edge + 0.5) * step; double Z(int i) => p.z0 + (bz * 4 + i - edge + 0.5) * step; bool any = false; int q = p.at + (bz * (side / 4) + bx) * block + block - 8; if (X(3) < land.x0 || X(0) > land.x0 + land.nx * NewLand.Cell || Z(3) < land.z0 || Z(0) > land.z0 + land.nz * NewLand.Cell) continue;
                 Palette(d, q, palette); for (int i = 0; i < 16; i++) { double wx = X(i % 4), wz = Z(i / 4); float w = land.At(wx, wz); int c = 3 * (d[q + 4 + i / 4] >> i % 4 * 2 & 3); any |= w > 0; for (int k = 0; k < 3; k++) pixels[i * 3 + k] = w <= 0 ? palette[c + k] : palette[c + k] * (1 - w) + Soft(wx, wz, k) * w; }
-                if (!any) continue; changed++; int first = 0, second = 0; for (int k = 0; k < 3; k++) { int most = k == 1 ? 63 : 31, shift = k == 0 ? 11 : k == 1 ? 5 : 0; float low = 255, high = 0; for (int i = 0; i < 16; i++) { low = Math.Min(low, pixels[i * 3 + k]); high = Math.Max(high, pixels[i * 3 + k]); } first |= Math.Min(most, (int)Math.Ceiling(high / 255 * most - 1e-3)) << shift; second |= Math.Max(0, (int)Math.Floor(low / 255 * most + 1e-3)) << shift; }
-                d[q] = (byte)first; d[q + 1] = (byte)(first >> 8); d[q + 2] = (byte)second; d[q + 3] = (byte)(second >> 8); Palette(d, q, palette); float dx = palette[0] - palette[3], dy = palette[1] - palette[4], dz = palette[2] - palette[5], len = dx * dx + dy * dy + dz * dz;
-                for (int z = 0; z < 4; z++) { int bits = 0; for (int x = 0; x < 4; x++) { int i = z * 4 + x; float t = len == 0 ? 0 : ((pixels[i * 3] - palette[3]) * dx + (pixels[i * 3 + 1] - palette[4]) * dy + (pixels[i * 3 + 2] - palette[5]) * dz) / len; int n = Math.Max(0, Math.Min(3, (int)Math.Floor(t * 3 + (uneven[i] + 0.5f) / 16))); bits |= (n == 3 ? 0 : n == 2 ? 2 : n == 1 ? 3 : 1) << 2 * x; } d[q + 4 + z] = (byte)bits; }
+                if (!any) continue; changed++; Store(q, pixels, palette);
             }
         }
         return changed;
@@ -81,9 +125,9 @@ sealed class GroundColour
         foreach (var s in a.pictures)
         {
             for (; p < s.at; p++) if (was[p] != now[p]) throw bad; float step = a.Step(s); int wide = a.side / 4;
-            for (int i = 0; i < wide * wide; i++, p += 16)
+            for (int i = 0; i < wide * wide; i++, p += a.block)
             {
-                bool same = true; for (int k = 0; k < 16; k++) if (was[p + k] != now[p + k]) { if (k < 8) throw bad; same = false; } if (same) continue; // the first 8 bytes are not colour
+                bool same = true; for (int k = 0; k < a.block; k++) if (was[p + k] != now[p + k]) { if (k < a.block - 8) throw bad; same = false; } if (same) continue; // what comes before the last 8 bytes is not colour
                 double x = s.x0 + (i % wide * 4 - a.edge) * step, z = s.z0 + (i / wide * 4 - a.edge) * step; if (x > land.x0 + land.nx * NewLand.Cell || z > land.z0 + land.nz * NewLand.Cell || x + 4 * step < land.x0 || z + 4 * step < land.z0) throw bad;
             }
         }

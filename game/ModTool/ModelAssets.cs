@@ -21,16 +21,30 @@ sealed class Donor
     // The shader of most props: colour + smoothness, normal + detail pattern + metal, glow, mask.
     public const string Shader = "Shaders/Presets/Walrus/SS_PropsPreset", White = "cbe1b056-dce5-36ca-7228-eb5b4332aa64";
     public static readonly uint Colour = Depot.Hash("_BaseColor"), Normal = Depot.Hash("_Normal"), Glow = Depot.Hash("_Emissive"), Mask = Depot.Hash("_Mask");
+    // The shader of some plants, for cut-out leaves: colour with the shape in the fourth channel, bumps + shine. No wind, no colours or other numbers per point. Its own parts for depth and shadow are cut the same way.
+    // The game draws anything from small plants to whole islands far away with it, all with the same points.
+    public const string LeafShader = "Objects/Nature/Beach/_BeachBase/_ObjectPresetShaders/SS_BeachBase_VegetationPresetShader";
+    public readonly bool Leaf; public uint ColourSlot => Depot.Hash(ColourName); public uint NormalSlot => Depot.Hash(NormalName); public string ColourName => Leaf ? "BaseColor" : "_BaseColor"; public string NormalName => Leaf ? "Normals" : "_Normal";
     public EbxAssetEntry Asset; public ResAssetEntry Res, Blocks; public MeshSet Set; public byte[] SetData, BlockData;
     static AssetManager Am => Game.Am;
 
     // Null when it isn't as simple as needed.
     public static Donor From(EbxAssetEntry e) { try { return new Donor(e); } catch (Exception) { return null; } }
+    static Donor FromPlant(EbxAssetEntry e) { try { return new Donor(e, true); } catch (Exception) { return null; } }
+
+    // A plant that always loads with this map, or null.
+    public static Donor Leaves(EbxAssetEntry level, int bundle)
+    {
+        var shader = Am.GetEbxEntry(LeafShader); if (shader == null || bundle < 0 || !GameAssets.Loaded(level).Contains(bundle)) return null; var found = new HashSet<EbxAssetEntry>();
+        foreach (var db in Am.EnumerateEbx("MeshVariationDatabase").Where(x => x.Bundles.Contains(bundle))) foreach (dynamic e in ((dynamic)Am.GetEbx(db, true).RootObject).Entries)
+            if (e.Materials.Count == 1 && (uint)e.VariationAssetNameHash == 0 && (Guid)e.Materials[0].SurfaceShaderGuid == shader.Guid) { EbxAssetEntry m = Game.Target(e.Mesh); if (m != null && m.Type == "RigidMeshAsset" && m.Bundles.Contains(bundle)) found.Add(m); }
+        return found.Select(FromPlant).Where(d => d != null && d.Set.Lods.Count > 2).Where(d => { var need = Shaders.Of(d.Asset); return Shaders.On(level, need).Count == need.Count; }).OrderBy(d => d.Set.Lods.Count).ThenBy(d => d.Asset.Name, StringComparer.Ordinal).FirstOrDefault();
+    }
     static void Need(bool ok, string what) { if (!ok) throw new Exception(what); }
 
-    public Donor(EbxAssetEntry e)
+    public Donor(EbxAssetEntry e, bool leaf = false)
     {
-        dynamic root = Am.GetEbx(e, true).RootObject; Asset = e; Res = Am.GetResEntry((ulong)root.MeshSetResource); Blocks = Am.GetResEntry(e.Name.ToLower() + "_mesh/blocks"); Need(Res != null && Blocks != null, "files");
+        Leaf = leaf; dynamic root = Am.GetEbx(e, true).RootObject; Asset = e; Res = Am.GetResEntry((ulong)root.MeshSetResource); Blocks = Am.GetResEntry(e.Name.ToLower() + "_mesh/blocks"); Need(Res != null && Blocks != null, "files");
         Need(root.Materials.Count == 1 && (ulong)root.OccluderMeshResource == 0, "materials or occluder");
         SetData = Game.ReadAll(Am.GetRes(Res)); BlockData = Game.ReadAll(Am.GetRes(Blocks)); Set = Fresh();
         Need(Set.Type == MeshType.MeshType_Rigid && Set.SaveBytes().SequenceEqual(SetData) && Set.ResourceMeta.SequenceEqual(Res.ResMeta), "mesh file");
@@ -38,20 +52,20 @@ sealed class Donor
         {
             Need(l.ChunkId != Guid.Empty && Am.GetChunkEntry(l.ChunkId) != null && l.IndexUnitSize == 16 && l.AdjacencyBufferSize == 0 && l.Sections.Count > 1, "level");
             var use = l.CategorySubsetIndices; Need(use.Count > 4 && use[0].SequenceEqual(new byte[] { 0 }) && use[1].Count + use[2].Count == 0 && !use.Skip(3).SelectMany(c => c).Any(s => s == 0), "parts " + string.Join("|", use.Select(c => string.Join(",", c))));
-            for (int i = 0; i < l.Sections.Count; i++) { string g = Layout(l.Sections[i].GeometryDeclDesc[0]); Need(l.Sections[i].BonesPerVertex == 0 && l.Sections[i].BoneList.Count == 0 && (i > 0 ? g == Depth : g == Main + Second || g == Main + "/28"), "points " + i + " " + g); }
+            for (int i = 0; i < l.Sections.Count; i++) { string g = Layout(l.Sections[i].GeometryDeclDesc[0]); Need(l.Sections[i].BonesPerVertex == 0 && l.Sections[i].BoneList.Count == 0 && (i > 0 ? g == (leaf ? LeafDepth : Depth) : (!leaf && g == Main + Second) || g == Main + "/28"), "points " + i + " " + g); }
         }
         var depot = new Depot(BlockData, Blocks.ResMeta); Need(depot.Lods.Count() == Set.Lods.Count, "looks");
-        foreach (var v in depot.Blocks.Where(b => b.kind == Depot.Kind.Settings).SelectMany(b => b.values)) Need(v.type == Depot.Texture || v.name == 0xf3d731d2 || v.name == 0x715bdf68, "own setting " + v.name.ToString("x8")); // others are own colours or effects
+        foreach (var v in depot.Blocks.Where(b => b.kind == Depot.Kind.Settings).SelectMany(b => b.values)) Need(v.type == Depot.Texture || v.name == 0xf3d731d2 || v.name == 0x715bdf68 || (leaf && v.name == Depot.Hash("Smoothness")), "own setting " + v.name.ToString("x8")); // others are own colours or effects
         for (int i = 0; i < Set.Lods.Count; i++)
         {
             var b = depot.Lods.First(x => depot.HashOf(x) == Depot.LodHash(Set.NameHash, 0, i)); Need(b.children.Count == Set.Lods[i].Sections.Count, "sections");
-            foreach (var s in b.children) { var t = depot.Textures(s).ToLookup(x => x.name, x => x.id); Need(t.Contains(Colour) && t.Contains(Normal) && t[Glow].Concat(t[Mask]).All(x => x == new Guid(White)), "pictures"); }
+            foreach (var s in b.children) { var t = depot.Textures(s).ToLookup(x => x.name, x => x.id); if (leaf) Need(t.Count == 2 && t.Contains(ColourSlot) && t.Contains(NormalSlot), "pictures"); else Need(t.Contains(Colour) && t.Contains(Normal) && t[Glow].Concat(t[Mask]).All(x => x == new Guid(White)), "pictures"); }
         }
     }
 
     public MeshSet Fresh() => Am.GetResAs<MeshSet>(Res);
 
-    const string Main = "Pos:Half3@0+0 BinormalSign:Half@0+6 Normal:Half4@0+8 Tangent:Half4@0+16 TexCoord0:Half2@0+24 ", Second = "TexCoord1:Half2@0+28 /32", Depth = "Pos:Half4@0+0 /8";
+    const string Main = "Pos:Half3@0+0 BinormalSign:Half@0+6 Normal:Half4@0+8 Tangent:Half4@0+16 TexCoord0:Half2@0+24 ", Second = "TexCoord1:Half2@0+28 /32", Depth = "Pos:Half4@0+0 /8", LeafDepth = "Pos:Half4@0+0 TexCoord0:Half2@0+8 /12";
     static string Layout(GeometryDeclarationDesc g) => string.Concat(g.Elements.Where(e => e.Usage != VertexElementUsage.Unknown).Select(e => $"{e.Usage}:{e.Format}@{e.StreamIndex}+{e.Offset} ")) + "/" + g.Streams[0].VertexStride;
 }
 
@@ -119,10 +133,18 @@ sealed class ModelAssets
     // The bundle's list of model looks, and the donor's row in it.
     EbxAssetEntry list; object row;
 
-    public EbxAsset Texture(string name, uint slot, Pic pic)
+    // How much of a picture is there, and the same picture with that much of it there.
+    public static double Cover(Pic p) { int n = 0; for (int i = 3; i < p.Px.Length; i += 4) if (p.Px[i] >= 128) n++; return n / (double)(p.W * p.H); }
+    static Pic Keep(Pic p, double cover)
+    {
+        var count = new int[257]; for (int i = 3; i < p.Px.Length; i += 4) count[p.Px[i]]++; int best = 128; double off = 2, n = p.W * p.H, sum = 0; for (int t = 255; t >= 8; t--) { sum += count[t]; if (Math.Abs(sum / n - cover) < off) { off = Math.Abs(sum / n - cover); best = t; } }
+        return p.Map((q, i) => q[i + 3] = (byte)Math.Min(255, q[i + 3] * 128 / best));
+    }
+
+    public EbxAsset Texture(string name, uint slot, Pic pic, double cover = 0)
     {
         var from = slot == Donor.Colour ? colourFile : normalFile;
-        var mips = new List<Pic> { pic }; while (mips.Last().W > 1 || mips.Last().H > 1) mips.Add(mips.Last().Resize(Math.Max(1, mips.Last().W / 2), Math.Max(1, mips.Last().H / 2), from.Srgb));
+        var mips = new List<Pic> { pic }; while (mips.Last().W > 1 || mips.Last().H > 1) mips.Add(mips.Last().Resize(Math.Max(1, mips.Last().W / 2), Math.Max(1, mips.Last().H / 2), from.Srgb)); if (cover > 0) { mips = mips.Select(p => Keep(p, cover)).ToList(); pic = mips[0]; }
         var parts = Codec.Encode("BC7", mips); var data = parts.SelectMany(p => p).ToArray(); Codec.Check("BC7", data, pic);
         var head = (byte[])from.Head.Clone(); void Put(int at, byte[] b) => b.CopyTo(head, at);
         Put(22, BitConverter.GetBytes((ushort)pic.W)); Put(24, BitConverter.GetBytes((ushort)pic.H)); head[30] = (byte)mips.Count; head[31] = (byte)(Math.Max(pic.W, pic.H) >= 256 ? 2 : 0); // as the game's own
@@ -171,15 +193,16 @@ sealed class ModelAssets
         return world <= 0 || flat <= 0 ? 1 : (float)Math.Max(0.001, Math.Min(1000, Math.Sqrt(flat / world)));
     }
 
-    // The donor's first section is what you see; the others are plain shapes for depth and shadows.
+    // The donor's first section is what you see; the others are plain shapes for depth and shadows, with texture positions when they are cut out.
     static byte[] Build(MeshSetLod lod, ModelFile.Part part, float[] shift, float detail)
     {
         var ms = new MemoryStream(); var w = new BinaryWriter(ms); var lists = new List<int[]>(); float density = Density(part), second = detail / density; void Half(float v) => w.Write(HalfUtils.Pack(v)); var v0 = part.V;
-        var ids = new Dictionary<ulong, int>(); var points = new List<ulong>(); var depth = new int[part.Points];
+        bool cut = lod.Sections[1].GeometryDeclDesc[0].Streams[0].VertexStride == 12; uint At(int i) => cut ? HalfUtils.Pack(v0[i * 12 + 10] - shift[0]) | (uint)HalfUtils.Pack(v0[i * 12 + 11] - shift[1]) << 16 : 0;
+        var ids = new Dictionary<(ulong, uint), int>(); var points = new List<(ulong, uint)>(); var depth = new int[part.Points];
         for (int i = 0; i < part.Points; i++)
         {
             ulong key = 0; for (int k = 0; k < 3; k++) key |= (ulong)HalfUtils.Pack(v0[i * 12 + k]) << (16 * k); key |= (ulong)HalfUtils.Pack(1f) << 48;
-            if (!ids.TryGetValue(key, out int id)) { ids[key] = id = points.Count; points.Add(key); } depth[i] = id;
+            if (!ids.TryGetValue((key, At(i)), out int id)) { ids[(key, At(i))] = id = points.Count; points.Add((key, At(i))); } depth[i] = id;
         }
         var ratios = Private(typeof(MeshSetSection), "m_texCoordRatios"); uint start = 0;
         for (int s = 0; s < lod.Sections.Count; s++)
@@ -194,7 +217,7 @@ sealed class ModelAssets
                     Half(-v0[i + 6]); Half(-v0[i + 7]); Half(-v0[i + 8]); Half(1); float u = v0[i + 10] - shift[0], v = v0[i + 11] - shift[1]; Half(u); Half(v); if (two) { Half(u * second); Half(v * second); }
                 }
             }
-            else { section.VertexCount = (uint)points.Count; lists.Add(part.I.Select(i => depth[i]).ToArray()); foreach (ulong p in points) w.Write(p); }
+            else { section.VertexCount = (uint)points.Count; lists.Add(part.I.Select(i => depth[i]).ToArray()); foreach (var (p, uv) in points) { w.Write(p); if (cut) w.Write(uv); } }
         }
         while (ms.Position % 16 != 0) w.Write((byte)0); lod.VertexBufferSize = (uint)ms.Position;
         foreach (var l in lists) foreach (int i in l) w.Write((ushort)i);
@@ -206,11 +229,11 @@ sealed class ModelAssets
     public static int LevelFor(int i, int donor, int own) => Math.Min(donor == 2 ? i * 2 : i, own - 1);
 
     // One material of the user's model as a game mesh. Returns the new mesh file.
-    public EbxAsset Mesh(string name, ModelFile model, int material, Func<string, Pic> picture) => Mesh(name, model, material, Material(name + "_t", model.Materials[material], picture));
-    public EbxAsset Mesh(string name, ModelFile model, int material, (EbxAsset colour, EbxAsset normal) pictures, PointerRef? distances = null)
+    public EbxAsset Mesh(string name, ModelFile model, int material, Func<string, Pic> picture, PointerRef? distances = null) => Mesh(name, model, material, Material(name + "_t", model.Materials[material], picture), distances);
+    public EbxAsset Mesh(string name, ModelFile model, int material, (EbxAsset colour, EbxAsset normal) pictures, PointerRef? distances = null, float[] whole = null)
     {
         name += "_mesh"; var (colour, normal) = pictures;
-        var set = donor.Fresh(); uint before = set.NameHash; set.FullName = name; var full = model.Lods[0][material]; var box = ModelFile.Box(model.Lods.Select(l => l[material])); object boxed = BoxOf(box); Private(typeof(MeshSet), "m_boundingBox").SetValue(set, boxed);
+        var set = donor.Fresh(); uint before = set.NameHash; set.FullName = name; var full = model.Lods.Select(l => l[material]).FirstOrDefault(p => p.I.Length > 3) ?? model.Lods[0][material]; var box = whole ?? ModelFile.Box(model.Lods.Select(l => l[material])); object boxed = BoxOf(box); Private(typeof(MeshSet), "m_boundingBox").SetValue(set, boxed);
         // Small numbers keep their precision, and pictures repeat, so whole steps can go.
         var shift = new[] { (float)Math.Floor(Enumerable.Range(0, full.Points).Average(i => (double)full.V[i * 12 + 10])), (float)Math.Floor(Enumerable.Range(0, full.Points).Average(i => (double)full.V[i * 12 + 11])) };
         float detail = ((List<float>)Private(typeof(MeshSetSection), "m_texCoordRatios").GetValue(set.Lods[0].Sections[0]))[1]; var chunks = new List<Guid>();
@@ -218,7 +241,7 @@ sealed class ModelAssets
         byte[] raw = set.SaveBytes(); var res = AddRes(name, ResourceType.MeshSet, set.ResourceMeta, raw); foreach (var id in chunks) res.LinkAsset(Am.GetChunkEntry(id));
 
         var asset = Copy(donor.Asset, name); dynamic root = asset.RootObject; root.MeshSetResource = new ResourceRef(res.ResRid); root.NameHash = set.NameHash; if (distances != null) root.LodGroup = distances.Value;
-        void Swap(dynamic parameters) { foreach (dynamic p in parameters) { string n = p.ParameterName; if (n == "_BaseColor") p.Value = To(colour); else if (n == "_Normal") p.Value = To(normal); } }
+        void Swap(dynamic parameters) { foreach (dynamic p in parameters) { string n = p.ParameterName; if (n == donor.ColourName) p.Value = To(colour); else if (n == donor.NormalName) p.Value = To(normal); } }
         Swap(root.Materials[0].Internal.Shader.TextureParameters);
         var blocks = AddRes(name + "_mesh/blocks", ResourceType.ShaderBlockDepot, donor.Blocks.ResMeta, Settings(set, before, asset, colour, normal)); res.LinkAsset(blocks); Add(name, asset, res);
 
@@ -245,7 +268,7 @@ sealed class ModelAssets
                 if (v.name == 0x2ce44ca6) Put(v.at, BitConverter.GetBytes(section.PrimitiveCount)); else if (v.name == 0x4ba39a5e) Put(v.at, BitConverter.GetBytes(section.VertexOffset)); else if (v.name == 0xff5aceba) Put(v.at, BitConverter.GetBytes(section.StartIndex));
             }
         }
-        foreach (var v in d.Blocks.SelectMany(b => b.values).Where(v => v.type == Depot.Texture)) if (v.name == Donor.Colour) Put(v.at, colour.RootInstanceGuid.ToByteArray()); else if (v.name == Donor.Normal) Put(v.at, normal.RootInstanceGuid.ToByteArray());
+        foreach (var v in d.Blocks.SelectMany(b => b.values).Where(v => v.type == Depot.Texture)) if (v.name == donor.ColourSlot) Put(v.at, colour.RootInstanceGuid.ToByteArray()); else if (v.name == donor.NormalSlot) Put(v.at, normal.RootInstanceGuid.ToByteArray());
         // New names for all blocks, so they never replace the donor's.
         foreach (var b in d.Blocks)
         {

@@ -3,6 +3,8 @@
 // dry rivers in its valleys. On new land that looks like stains, so there only the bottom layer stays, and the colours run softly.
 // On some maps the bottom layer is a picture for hills far away, which is blurry close up. Those get one more layer on top: the "cover".
 //
+// A project can also bring its own paint (PaintMask): a bottom layer everywhere, and other layers where the user wants them.
+//
 // Rules that hold for every map of the game that was looked at, and that the result has to keep:
 // - a layer is described by squares; "finest" says no smaller square of that layer follows inside
 // - 85 bits say in which parts of a square a layer is seen (1 whole, 4 quarters, 16, 64). A part that is hidden below another layer has no bit
@@ -47,6 +49,57 @@ sealed class NewLand
     {
         double fx = (x - x0) / Cell - 0.5, fz = (z - z0) / Cell - 0.5; int i = (int)Math.Floor(fx), j = (int)Math.Floor(fz); if (i < 0 || j < 0 || i + 1 >= nx || j + 1 >= nz) return 0; float u = (float)(fx - i), v = (float)(fz - j); int p = j * nx + i;
         return (part[p] * (1 - u) + part[p + 1] * u) * (1 - v) + (part[p + nx] * (1 - u) + part[p + nx + 1] * u) * v;
+    }
+}
+
+// Where the user wants which layer: rasters of a strength per channel, the finest first. A place takes the first raster that holds it.
+// "HFPT", version, how many; each: x0, z0, step, w, h, channels, then the bytes, row by row. The corner of the first cell is at x0, z0.
+sealed class PaintMask
+{
+    sealed class Raster { public float x0, z0, step; public int w, h, channels, at; }
+    readonly byte[] d; readonly List<Raster> rasters = new List<Raster>(); public readonly int channels;
+
+    public PaintMask(byte[] file)
+    {
+        var bad = new Exception("The painted ground of this project is damaged."); d = file; if (d.Length < 12 || d[0] != 'H' || d[1] != 'F' || d[2] != 'P' || d[3] != 'T' || BitConverter.ToInt32(d, 4) != 1) throw bad; int n = BitConverter.ToInt32(d, 8), p = 12; if (n < 1 || n > 16) throw bad;
+        for (int i = 0; i < n; i++)
+        {
+            if (p + 24 > d.Length) throw bad; var r = new Raster { x0 = BitConverter.ToSingle(d, p), z0 = BitConverter.ToSingle(d, p + 4), step = BitConverter.ToSingle(d, p + 8), w = BitConverter.ToInt32(d, p + 12), h = BitConverter.ToInt32(d, p + 16), channels = BitConverter.ToInt32(d, p + 20), at = p + 24 };
+            if (!(r.step >= 0.1f && r.step <= 1024) || r.w < 2 || r.h < 2 || r.w > 32768 || r.h > 32768 || r.channels < 1 || r.channels > 4 || i > 0 && r.channels != channels || r.at + (long)r.w * r.h * r.channels > d.Length) throw bad; channels = r.channels; rasters.Add(r); p = r.at + r.w * r.h * r.channels;
+        }
+        if (p != d.Length) throw bad;
+    }
+
+    public float At(double x, double z, int channel) // 0..1
+    {
+        if (channel >= channels) return 0; Raster r = rasters[rasters.Count - 1]; foreach (var q in rasters) if (x >= q.x0 && z >= q.z0 && x <= q.x0 + q.w * q.step && z <= q.z0 + q.h * q.step) { r = q; break; }
+        double fx = Math.Max(0, Math.Min(r.w - 1.0001, (x - r.x0) / r.step - 0.5)), fz = Math.Max(0, Math.Min(r.h - 1.0001, (z - r.z0) / r.step - 0.5)); int i = (int)fx, j = (int)fz; float u = (float)(fx - i), v = (float)(fz - j); int p = r.at + (j * r.w + i) * channels + channel, down = r.w * channels;
+        return ((d[p] * (1 - u) + d[p + channels] * u) * (1 - v) + (d[p + down] * (1 - u) + d[p + down + channels] * u) * v) / 255;
+    }
+}
+
+// What is painted where: the layer below everything, those of the channels, and the silent ones that only make the combination known to the game.
+sealed class PaintPlan
+{
+    public PaintMask mask; public int bottom; public int[] tops, silent = new int[0]; public float[][] colours; // colours: of the bottom, then of each top
+    public long Set => tops.Concat(silent).Aggregate(1L << bottom, (s, l) => s | 1L << l);
+
+    // The first channel lies on everything. If its layer is below another one in the game, that one gives way instead.
+    public float Strength(int top, double x, double z) { float v = mask.At(x, z, top); for (int i = 0; i < top && v > 0; i++) if (tops[i] < tops[top]) v *= 1 - mask.At(x, z, i); return v; }
+
+    // The combinations a map has shaders for, one bit per layer.
+    public static HashSet<long> Known(byte[] d)
+    {
+        var bad = new Exception("The shaders of this ground are listed in a way the editor does not know."); int n = BitConverter.ToInt32(d, 8), at = BitConverter.ToInt32(d, 12); if (n < 1 || at != 32 || at + 88L * n > d.Length) throw bad; var all = new HashSet<long>();
+        for (int i = 0; i < n; i++) { int count = BitConverter.ToInt32(d, at + 88 * i), list = BitConverter.ToInt32(d, at + 88 * i + 4); if (count < 1 || count > 63 || list < 0 || list + count > d.Length) throw bad; long set = 0; for (int k = 0; k < count; k++) { if (d[list + k] > 62) throw bad; set |= 1L << d[list + k]; } all.Add(set); }
+        return all;
+    }
+
+    // One combination everywhere is the simplest way to never show an unknown one. Layers that are missing for it are added without any strength.
+    public bool Complete(HashSet<long> known)
+    {
+        long want = Set, below = (1L << bottom) - 1; int Count(long v) { int n = 0; for (; v != 0; v &= v - 1) n++; return n; }
+        var best = known.Where(s => (s & want) == want && (s & below) == 0).OrderBy(Count).ThenBy(s => s).FirstOrDefault(); if (best == 0 || Count(best) - Count(want) > 3) return false; silent = Enumerable.Range(0, 63).Where(l => ((best & ~want) >> l & 1) == 1).ToArray(); return true;
     }
 }
 
@@ -145,7 +198,7 @@ sealed class GroundPaint
     }
 
     // How strong the cover is at a place: soft patches, so the ground doesn't look like one carpet. step: size of a pixel; big ones can't show small patches.
-    static float Patches(double x, double z, double step)
+    public static float Patches(double x, double z, double step)
     {
         double Spot(int i, int j) { uint h = (uint)i * 374761393u + (uint)j * 668265263u; h = (h ^ h >> 13) * 1274126177u; return ((h ^ h >> 16) & 0xFFFF) / 65535.0; }
         double Soft(double u, double v) { int i = (int)Math.Floor(u), j = (int)Math.Floor(v); double a = NewLand.Smooth((float)(u - i)), b = NewLand.Smooth((float)(v - j)); return (Spot(i, j) * (1 - a) + Spot(i + 1, j) * a) * (1 - b) + (Spot(i, j + 1) * (1 - a) + Spot(i + 1, j + 1) * a) * b; }
@@ -360,6 +413,93 @@ sealed class GroundPaint
             for (int i = 0; i < 85; i++) if (seen[i] != 0 && seen[i] != want) throw bad;
         }
     }
+    // Every place that has squares, with the four parts of a square always complete.
+    HashSet<(float size, int ix, int iz)> AllPlaces(Dictionary<(float, int, int), Node> groups)
+    {
+        void MapNodes(Node n) { groups[(n.size, n.gx, n.gz)] = n; if (n.children != null) foreach (var c in n.children) MapNodes(c); } MapNodes(root); var all = new HashSet<(float size, int ix, int iz)>(Places());
+        foreach (var p in all.OrderByDescending(x => x.size).ToList())
+        {
+            float half = p.size / 2; var four = Enumerable.Range(0, 4).Select(q => (half, p.ix * 2 + q % 2, p.iz * 2 + q / 2)).ToArray(); if (!four.Any(all.Contains)) continue; if (!groups.ContainsKey((half, p.ix >> 1, p.iz >> 1))) throw Unknown(); foreach (var q in four) all.Add(q);
+        }
+        return all;
+    }
+
+    public sealed class Painted { public byte[] file; public int pictures, room, squares; public float finest; public readonly Dictionary<float, int> sizes = new Dictionary<float, int>(); }
+    const float Coarse = 512; // no map describes a layer more than 8 times coarser than another one beside it
+
+    // The paint of the project. The bottom layer is solid everywhere. Each other layer covers the map with squares of its own: big ones where
+    // nothing changes, and small ones where the mask has detail, nearest to the playing field first, until the room for pictures is used up.
+    public Painted CoverPainted(PaintPlan plan)
+    {
+        int room = Pictures(root); var groups = new Dictionary<(float, int, int), Node>(); var places = AllPlaces(groups); float top = widest / 4; for (int i = 0; i < 16; i++) if (!places.Contains((top, i % 4, i / 4))) return null;
+        float small = places.Min(p => p.size); var field = places.Where(p => p.size == small).ToList(); double midX = field.Average(p => corner + (p.ix + 0.5) * small), midZ = field.Average(p => corner + (p.iz + 0.5) * small);
+        bool Splits((float size, int ix, int iz) p) => places.Contains((p.size / 2, p.ix * 2, p.iz * 2)); int used = 0; var made = new Dictionary<(int, float, int, int), Square>();
+        Square Make(int layer, (float size, int ix, int iz) p, bool solid) => new Square { layer = layer, ix = p.ix, iz = p.iz, x0 = corner + p.ix * p.size, z0 = corner + p.iz * p.size, size = p.size, finest = true, solid = solid, bits = Enumerable.Repeat((byte)1, 85).ToArray(), was = new byte[85] };
+
+        var splits = new List<(int top, (float size, int ix, int iz) p, double worth)>();
+        void Open(int k, IEnumerable<(float size, int ix, int iz)> fresh) // k: number of the channel, or -1 - number of the silent layer
+        {
+            var now = fresh.Select(p => (p, s: Make(k < 0 ? plan.silent[-1 - k] : plan.tops[k], p, false))).ToArray(); var worth = new double[now.Length];
+            System.Threading.Tasks.Parallel.For(0, now.Length, i => { var s = now[i].s; s.pixels = k < 0 ? new byte[side * side] : Render(plan, k, s); worth[i] = !Splits(now[i].p) ? 0 : s.size > Coarse ? 1e9 : k < 0 ? 0 : Lost(plan, k, s); });
+            for (int i = 0; i < now.Length; i++) { var s = now[i].s; made.Add((s.layer, s.size, s.ix, s.iz), s); used++; if (worth[i] < 0.25) continue; double dx = s.x0 + s.size / 2 - midX, dz = s.z0 + s.size / 2 - midZ; splits.Add((k, now[i].p, s.size > Coarse ? worth[i] : worth[i] / (1 + (dx * dx + dz * dz) / (700.0 * 700)))); }
+        }
+        var first = Enumerable.Range(0, 16).Select(i => (top, i % 4, i / 4)).ToArray(); for (int k = -plan.silent.Length; k < plan.tops.Length; k++) Open(k, first);
+        while (splits.Count > 0 && used + 4 <= room)
+        {
+            int best = 0; for (int i = 1; i < splits.Count; i++) if (splits[i].worth > splits[best].worth) best = i; var (k, p, _) = splits[best]; splits.RemoveAt(best);
+            made[(k < 0 ? plan.silent[-1 - k] : plan.tops[k], p.size, p.ix, p.iz)].finest = false; Open(k, Enumerable.Range(0, 4).Select(q => (p.size / 2, p.ix * 2 + q % 2, p.iz * 2 + q / 2)).ToArray());
+        }
+        if (splits.Any(s => s.p.size > Coarse)) return null; // too little room even for the big ones
+
+        foreach (var n in nodes) n.squares.Clear(); foreach (var p in places) { var s = Make(plan.bottom, p, true); s.finest = !Splits(p); made.Add((s.layer, s.size, s.ix, s.iz), s); }
+        foreach (var s in made.Values) groups[(s.size, s.ix >> 2, s.iz >> 2)].squares.Add(s); foreach (var n in nodes) { if (n.squares.Count == 0) throw Unknown(); n.squares.Sort((a, b) => Order(a).CompareTo(Order(b))); }
+        if (nodes.Sum(n => n.squares.Count) != made.Count) return null; // a square fell into a part of the file that was empty before
+        var o = new Painted { pictures = used, room = room, squares = made.Count, finest = made.Values.Where(s => plan.tops.Contains(s.layer)).Min(s => s.size) / (side - 2 * edge) }; foreach (var g in made.Values.Where(s => plan.tops.Contains(s.layer) && s.finest).GroupBy(s => s.size)) o.sizes[g.Key] = g.Count(); o.file = Write(); return o;
+    }
+
+    // The picture of a square: every pixel is the average of the ground it stands for, also those of the edge.
+    byte[] Render(PaintPlan plan, int k, Square s)
+    {
+        float step = s.size / (side - 2 * edge); int n = Math.Max(1, Math.Min(6, (int)Math.Ceiling(step))); var px = new byte[side * side];
+        for (int z = 0; z < side; z++) for (int x = 0; x < side; x++) { float sum = 0; for (int i = 0; i < n * n; i++) sum += plan.Strength(k, s.x0 + (x - edge + (i % n + 0.5) / n) * step, s.z0 + (z - edge + (i / n + 0.5) / n) * step); px[z * side + x] = (byte)Math.Round(255 * sum / (n * n)); }
+        return px;
+    }
+
+    float Pixel(byte[] px, int from, Square s, double x, double z) // as the game reads it: smooth between the pixels, 0..255
+    {
+        float step = s.size / (side - 2 * edge); double fx = (x - s.x0) / step + edge - 0.5, fz = (z - s.z0) / step + edge - 0.5; int i = Math.Max(0, Math.Min(side - 2, (int)Math.Floor(fx))), j = Math.Max(0, Math.Min(side - 2, (int)Math.Floor(fz))), p = from + j * side + i; float u = (float)(fx - i), v = (float)(fz - j);
+        return (px[p] * (1 - u) + px[p + 1] * u) * (1 - v) + (px[p + side] * (1 - u) + px[p + side + 1] * u) * v;
+    }
+
+    // How far the picture is from the mask on average, 0..255.
+    double Lost(PaintPlan plan, int k, Square s) { const int n = 128; double sum = 0; for (int i = 0; i < n * n; i++) { double x = s.x0 + (i % n + 0.5) * s.size / n, z = s.z0 + (i / n + 0.5) * s.size / n; sum += Math.Abs(Pixel(s.pixels, 0, s, x, z) - 255 * plan.Strength(k, x, z)); } return sum / (n * n); }
+
+    // Reads the painted file again: heights untouched, one known combination everywhere, no gaps, no more pictures than there is room for, and the
+    // strength of every layer is what the mask says. Returns the average difference near the playing field, 0..255.
+    public static double CheckPainted(byte[] was, byte[] now, int start, PaintPlan plan, HashSet<long> known)
+    {
+        var bad = new Exception("The painted ground could not be written safely, so no mod was made."); var a = new GroundPaint(was, start); var b = new GroundPaint(now, start); if (!Same(was, 0, now, 0, start) || a.d.Length - a.end != b.d.Length - b.end || !Same(was, a.end, now, b.end, a.d.Length - a.end)) throw bad;
+        if (Pictures(b.root) > Pictures(a.root) || a.nodes.Count != b.nodes.Count || a.blanks != b.blanks || !known.Contains(plan.Set)) throw bad; var places = new HashSet<(float, int, int)>(b.Places()); if (a.Places().Any(p => !places.Contains(p))) throw bad; float top = b.widest / 4;
+        foreach (int l in new[] { plan.bottom }.Concat(plan.tops).Concat(plan.silent)) for (int i = 0; i < 16; i++) if (!b.find.ContainsKey((l, top, i % 4, i / 4))) throw bad;
+        foreach (var s in b.find.Values)
+        {
+            if ((plan.Set >> s.layer & 1) == 0 || s.solid != (s.layer == plan.bottom) || s.bits.Any(v => v != 1) || s.finest && s.size > Coarse && places.Contains((s.size / 2, s.ix * 2, s.iz * 2))) throw bad; int parts = Enumerable.Range(0, 4).Count(q => b.find.ContainsKey((s.layer, s.size / 2, s.ix * 2 + q % 2, s.iz * 2 + q / 2))); if (parts != (s.finest ? 0 : 4)) throw bad;
+            if (plan.silent.Contains(s.layer)) for (int i = 0; i < b.side * b.side; i++) if (now[s.picture + i] != 0) throw bad;
+        }
+        foreach (var p in b.Places()) if (b.Seen(p.size, p.ix, p.iz, true).Any(v => v != plan.Set)) throw bad;
+        float small = places.Min(p => p.Item1); var field = b.find.Values.Where(s => s.layer == plan.bottom && s.size == small).ToList(); double off = 0; long count = 0;
+        foreach (var f in field) for (int k = 0; k < plan.tops.Length; k++) for (int i = 0; i < 1024; i++) { double x = f.x0 + (i % 32 + 0.5) * f.size / 32, z = f.z0 + (i / 32 + 0.5) * f.size / 32; off += Math.Abs(b.Strength(plan.tops[k], x, z) - 255 * plan.Strength(k, x, z)); count++; }
+        if (off / count > 6) throw bad; return off / count;
+    }
+
+    // Strength of a layer at a place, 0..255, from its finest square there.
+    public float Strength(int layer, double x, double z)
+    {
+        Square best = null; for (float size = widest / 4; ; size /= 2) { int ix = (int)Math.Floor((x - corner) / size), iz = (int)Math.Floor((z - corner) / size); if (!find.TryGetValue((layer, size, ix, iz), out var s)) break; best = s; if (s.finest) break; }
+        return best == null ? 0 : best.solid ? 255 : Pixel(d, best.picture, best, x, z);
+    }
+    public float Widest => widest;
+
     static bool Same(byte[] a, int p, byte[] b, int q, int n) { for (int i = 0; i < n; i++) if (a[p + i] != b[q + i]) return false; return true; }
 
     // Where the colours start.

@@ -27,6 +27,10 @@ void main(){ vec4 t=texture(uTex,vUv); if(uCut>.5&&t.a<.4) discard;
   if(vInfo.y>.5) c=mix(c,vec3(1.,.83,.4),vInfo.y>1.5?.18:.5);
   if(uBrush.z>0.){ float d=distance(vPos.xz,uBrush.xy), w=max(fwidth(d)*1.5,.04); c=mix(c,vec3(1.,.79,.25),max(1.-smoothstep(0.,w,abs(d-uBrush.z)),(1.-smoothstep(0.,w,abs(d-uBrush.z*uBrush.w)))*.45)*.95); }
   o=vec4(c,uAlpha); }`;
+// Ground with painted patches: where they lie comes from up to three rasters, the finest first.
+const SOIL_FS = FS.replace('void main(){ vec4 t=texture(uTex,vUv); if(uCut>.5&&t.a<.4) discard;\n  vec3 c=mix(uTint.rgb,t.rgb*uTint.rgb,uTint.a),', `uniform sampler2D uP0,uP1,uP2,uS0,uS1,uS2; uniform vec4 uR0,uR1,uR2; uniform float uTile;
+void main(){ vec2 a=(vPos.xz-uR0.xy)/uR0.zw, b=(vPos.xz-uR1.xy)/uR1.zw, e=(vPos.xz-uR2.xy)/uR2.zw, s=vPos.xz/uTile; vec2 m0=texture(uP0,a).rg, m1=texture(uP1,b).rg, m=texture(uP2,e).rg;
+  if(b==clamp(b,0.,1.)) m=m1; if(a==clamp(a,0.,1.)) m=m0; vec3 c=mix(mix(texture(uS0,s).rgb,texture(uS1,s).rgb,m.x),texture(uS2,s*.12).rgb,m.y),`);
 const SKY_VS = '#version 300 es\nout vec2 p; void main(){ p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.); gl_Position=vec4(p,1.,1.); }';
 const SKY = `#version 300 es
 precision highp float; in vec2 p; uniform mat4 uInv; uniform vec3 uCam,uSun,uSunColour,uTop,uFogColour; uniform sampler2D uTex; uniform vec4 uPic,uEdge; out vec4 o; ${GRADE}
@@ -114,7 +118,7 @@ export class GameRenderer {
   // Everything on the graphics card is made here, so it can be rebuilt after a driver reset.
   init() {
     const gl = this.gl, { scene, meshes, textures, terrain } = this.data;
-    this.main = this.program(VS, FS); this.sky = this.program(SKY_VS, SKY); this.empty = gl.createVertexArray(); this.replaced = new Map(); this.meshes.length = this.cube + 1; this.spheres.length = this.cube + 1; this.pickProgram = this.program(VS, PICK); this.ground = this.program(GROUND_VS, FS); this.groundPick = this.program(GROUND_VS, PICK);
+    this.main = this.program(VS, FS); this.sky = this.program(SKY_VS, SKY); this.empty = gl.createVertexArray(); this.replaced = new Map(); this.meshes.length = this.cube + 1; this.spheres.length = this.cube + 1; this.pickProgram = this.program(VS, PICK); this.ground = this.program(GROUND_VS, FS); this.soilProgram = null; if (this.paintData) this.setPaint(this.paintData); this.groundPick = this.program(GROUND_VS, PICK);
     // Points and indices sit in one file, model after model. The marker cube goes at the end.
     const extra = new ArrayBuffer(8 * 16 + 36 * 4), f = new Float32Array(extra, 0, 32), ix = new Uint32Array(extra, 128, 36), base = meshes.byteLength;
     for (let i = 0; i < 8; i++) f.set(CUBE.slice(i * 3, i * 3 + 3), i * 4); ix.set(CUBE_I);
@@ -231,8 +235,17 @@ export class GameRenderer {
     }
   }
 
-  drawGround({ p, u }, vp, camera) {
-    const gl = this.gl; gl.useProgram(p); gl.uniformMatrix4fv(u.uVP, false, vp); this.light({ u }, camera); gl.uniform4fv(u.uTint ?? null, this.soil); gl.uniform1f(u.uCut ?? null, 0); gl.uniform1i(u.uTex ?? null, 0); gl.uniform1i(u.uH, 1); gl.uniform1i(u.uOut, 2);
+  // paint: { rasters: [{ x, z, step, w, h, data }], pictures: [base, first, second], tile }, or null. A picture is an image or a colour [r, g, b].
+  setPaint(paint) {
+    const gl = this.gl; this.paintData = paint; this.painted = null; if (!paint) return; this.soilProgram ??= this.program(GROUND_VS, SOIL_FS);
+    const flat = (c) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([...c, 255])); return t; };
+    const pictures = paint.pictures.map((i) => { if (Array.isArray(i)) return flat(i); const t = this.picture(i); gl.bindTexture(gl.TEXTURE_2D, t); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.REPEAT); return t; });
+    const masks = [0, 1, 2].map((k) => { const r = paint.rasters[Math.min(k, paint.rasters.length - 1)], t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, r.w, r.h, 0, gl.RG, gl.UNSIGNED_BYTE, r.data); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4); for (const q of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, q, gl.LINEAR); for (const q of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, q, gl.CLAMP_TO_EDGE); return { t, at: [r.x - r.step / 2, r.z - r.step / 2, r.w * r.step, r.h * r.step] }; });
+    this.painted = { pictures, masks, tile: paint.tile ?? 4 };
+  }
+  drawGround(program, vp, camera) {
+    const soil = this.painted && program === this.ground, { p, u } = soil ? this.soilProgram : program, gl = this.gl; gl.useProgram(p); if (soil) { this.painted.masks.forEach((m, k) => { gl.activeTexture(gl.TEXTURE3 + k); gl.bindTexture(gl.TEXTURE_2D, m.t); gl.uniform1i(u[`uP${k}`], 3 + k); gl.uniform4f(u[`uR${k}`], ...m.at); }); this.painted.pictures.forEach((t, k) => { gl.activeTexture(gl.TEXTURE6 + k); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(u[`uS${k}`], 6 + k); }); gl.uniform1f(u.uTile, this.painted.tile); }
+    gl.uniformMatrix4fv(u.uVP, false, vp); this.light({ u }, camera); gl.uniform4fv(u.uTint ?? null, this.soil); gl.uniform1f(u.uCut ?? null, 0); gl.uniform1i(u.uTex ?? null, 0); gl.uniform1i(u.uH, 1); gl.uniform1i(u.uOut, 2);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.blank);
     for (const [k, g] of this.grids.entries()) { const out = this.grids[k + 1] ?? g; gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, out.tex); gl.uniform3f(u.uOutGrid, out.x, out.z, out.step); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, g.tex); gl.uniform3f(u.uGrid, g.x, g.z, g.step); gl.uniform1i(u.uN, g.size); gl.bindVertexArray(g.vao); gl.drawElements(gl.TRIANGLES, g.indices, gl.UNSIGNED_INT, 0); }
     gl.activeTexture(gl.TEXTURE0);

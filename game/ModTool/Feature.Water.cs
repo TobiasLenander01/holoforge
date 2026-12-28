@@ -40,12 +40,13 @@ sealed class WaterFeature : Feature
         return new { file = "water.bin", bodies, change = why == null, why, move = new { min = -Limit, max = Limit, step = 0.1 }, textures };
     }
 
-    // edits: { move: metres } or { hide: true }
+    // edits: { move: metres } or { hide: true }, and only: name of the one kind to show. The others stay as physics, which can't be taken apart, so the ground has to cover them.
     public override void Export(ExportContext c, JToken edits)
     {
-        bool hide = (bool?)edits["hide"] == true; float by = hide ? Away : (float?)edits["move"] ?? 0; if (by == 0) return; if (float.IsNaN(by) || !hide && Math.Abs(by) > Limit) throw new Exception($"Water can move at most {Limit} m up or down.");
+        bool hide = (bool?)edits["hide"] == true; float by = hide ? Away : (float?)edits["move"] ?? 0; string only = hide ? null : (string)edits["only"]; if (by == 0 && only == null) return; if (float.IsNaN(by) || !hide && Math.Abs(by) > Limit) throw new Exception($"Water can move at most {Limit} m up or down.");
         string home = c.scene.level.Substring(0, c.scene.level.LastIndexOf('/') + 1).ToLower(); var cover = GroundCover.Open(c); var physics = Physics(home); if (cover == null || physics == null || !cover.Water.Any()) throw new Exception("This map has no water that can be changed.");
         var d = (byte[])Game.ReadAll(Game.Am.GetRes(physics)).Clone(); var places = WaterPhysics.Heights(d); foreach (int p in places) BitConverter.GetBytes(BitConverter.ToSingle(d, p) + by).CopyTo(d, p); WaterPhysics.Heights(d);
-        cover.MoveWater(by); c.Res(cover.resource, cover.d); c.Res(physics.Name, d); c.Note(hide ? "water removed" : $"water {(by > 0 ? "raised" : "lowered")} by {Math.Abs(by):0.##} m");
+        cover.MoveWater(by); if (only != null) { if (!cover.Water.Any(p => p.triangles > 0 && Kind(p.name) == only)) throw new Exception($"This map has no water called {only}."); cover.MoveWater(Away, p => Kind(p.name) != only); c.Note("only " + only.ToLower() + " shown"); }
+        c.Res(cover.resource, cover.d); c.Res(physics.Name, d); if (by != 0) c.Note(hide ? "water removed" : $"water {(by > 0 ? "raised" : "lowered")} by {Math.Abs(by):0.##} m");
     }
 }

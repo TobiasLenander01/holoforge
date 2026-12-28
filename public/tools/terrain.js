@@ -44,36 +44,46 @@ async function startOver(ed) {
   toast('Making the land…'); await new Promise((r) => setTimeout(r, 30)); const change = newLand(ground, ed.S.scene, p.land); if (!change) return; refresh(ed, ground.redo(change)); finish(ed, change, 'New land', { next: p.land, near: OVER }); ed.drawPanel(true);
 }
 const LABELS = { raise: 'Raise the ground', lower: 'Lower the ground', smooth: 'Smooth the ground', flatten: 'Flatten the ground', natural: 'Bumps' };
+// Painted patches on the ground: ground.paint = { file, layers, show }. "show" names the pictures of the base and the two layers, for this view only.
+let paintKey = null;
+async function showPaint(ed, saved = ed.get('ground')) {
+  const paint = saved?.paint, textures = ed.get('textures') ?? {}, key = JSON.stringify([paint ?? null, (paint?.show ?? []).map((n) => textures[n]?.file)]); if (key === paintKey || !ed.renderer?.setPaint) return; paintKey = key; if (!paint) { ed.renderer.setPaint(null); return ed.paint(); }
+  const b = await fetch(ed.fileUrl(paint.file), { cache: 'no-store' }).then((r) => r.arrayBuffer()), v = new DataView(b), rasters = []; let at = 12; if (new TextDecoder().decode(new Uint8Array(b, 0, 4)) !== 'HFPT') return;
+  for (let i = v.getInt32(8, true); i > 0; i--) { const [x, z, step] = [0, 4, 8].map((o) => v.getFloat32(at + o, true)), [w, h, n] = [12, 16, 20].map((o) => v.getInt32(at + o, true)), from = new Uint8Array(b, at + 24, w * h * n), data = new Uint8Array(w * h * 2); for (let k = 0; k < w * h; k++) { data[k * 2] = from[k * n]; data[k * 2 + 1] = n > 1 ? from[k * n + 1] : 0; } rasters.push({ x, z, step, w, h, data }); at += 24 + w * h * n; }
+  const plain = [[92, 98, 60], [225, 230, 238], [120, 120, 125]], pictures = await Promise.all(plain.map(async (c, k) => { const file = textures[paint.show?.[k]]?.file; if (!file) return c; try { return await createImageBitmap(await (await fetch(ed.fileUrl(file))).blob()); } catch { return c; } }));
+  ed.renderer.setPaint({ rasters, pictures, tile: paint.tile }); ed.paint();
+}
 function drawWater(ed) {
-  const e = ed.get('water'); if (!waters || !ed.renderer) return; ed.renderer.setWater(e?.hide ? null : waters.map((w) => ({ ...w, lift: e?.move ?? 0 }))); ed.paint();
+  const e = ed.get('water'); if (!waters || !ed.renderer) return; ed.renderer.setWater(e?.hide ? null : waters.filter((w) => !e?.only || w.name === e.only).map((w) => ({ ...w, lift: e?.move ?? 0 }))); ed.paint();
 }
 
 export default {
   key: 'terrain', label: 'Terrain', ico: 'ground', available: (ed) => Boolean(ed.scene('ground') || ed.scene('water')), get hint() { return ground ? 'Drag over the ground to shape it. Hold right mouse to look around.' : ''; },
   async opened(ed) {
     ground = null; waters = null; dirty = false; stroke = null; land = ed.get('ground')?.land ?? null; const w = ed.scene('water');
-    if (w) { const b = await ed.mapFile(w.file); waters = w.bodies.map((q) => ({ positions: new Float32Array(b, q.offset, q.vertices * 3), indices: new Uint32Array(b, q.indices, q.triangles * 3), colour: /sludge/i.test(q.name) ? [0.1, 0.09, 0.03] : [0.03, 0.12, 0.16], alpha: 0.72 })); drawWater(ed); }
+    if (w) { const b = await ed.mapFile(w.file); waters = w.bodies.map((q) => ({ name: q.name, positions: new Float32Array(b, q.offset, q.vertices * 3), indices: new Uint32Array(b, q.indices, q.triangles * 3), colour: /sludge/i.test(q.name) ? [0.1, 0.09, 0.03] : [0.03, 0.12, 0.16], alpha: 0.72 })); drawWater(ed); }
+    await showPaint(ed);
     if (!can(ed)) return; floats = new Float32Array(await ed.mapFile('terrain.bin')); if (ed.S.scene.bare) fillHoles(ed.S.scene.terrain, floats); ground = new Ground(baseFrom(ed.S.scene.terrain, floats), ed.scene('ground')); const saved = ed.get('ground');
     if (saved) { ground.load(await api(`/projects/${ed.S.id}/files/${encodeURIComponent(saved.file)}`, { raw: true }).then((r) => r.arrayBuffer())); for (const k of ground.tiles.keys()) { const [x, z] = k.split(',').map(Number); refresh(ed, areaOf([{ x, z }])); } }
   },
-  restored(ed) { drawWater(ed); }, closed() { ground = waters = floats = null; }, leave(ed) { ed.renderer.brush = null; ed.paint(); }, changed(ed, key) { if (key === 'water') drawWater(ed); },
+  restored(ed) { drawWater(ed); }, closed() { ground = waters = floats = null; paintKey = null; }, leave(ed) { ed.renderer.brush = null; ed.paint(); }, changed(ed, key) { if (key === 'water') drawWater(ed); if (key === 'ground' || key === 'textures') return showPaint(ed); },
   // The project was changed by a program: shows the new ground and gives the difference for undo.
   async adopt(ed, saved) {
-    const file = saved?.file;
+    const file = saved?.file; await showPaint(ed, saved);
     if (!ground) return null; const next = new Ground(ground.base, ed.scene('ground')); if (file) next.load(await fetch(ed.fileUrl(file), { cache: 'no-store' }).then((r) => r.arrayBuffer())); const tiles = [];
     for (const k of new Set([...ground.tiles.keys(), ...next.tiles.keys()])) { const a = ground.tiles.get(k), b = next.tiles.get(k); if (a && b && a.every((v, i) => v === b[i])) continue; const [x, z] = k.split(',').map(Number); tiles.push({ x, z, before: a?.slice() ?? null, after: b?.slice() ?? null }); }
     if (!tiles.length) return null; const change = { tiles }; const was = land, now = land = saved?.land ?? null; refresh(ed, ground.redo(change)); return (dir) => { dirty = true; land = dir === 'undo' ? was : now; refresh(ed, ground[dir](change)); };
   },
   async save(ed) {
     if (!dirty || !ground) return; dirty = false; const f = ed.S.project.features;
-    if (ground.empty) { delete f.ground; return; } try { await api(`/projects/${ed.S.id}/files/ground.bin`, { method: 'PUT', body: ground.save() }); f.ground = { file: 'ground.bin', ...(land ? { land } : {}) }; } catch (e) { dirty = true; throw e; }
+    if (ground.empty) { delete f.ground; return; } try { await api(`/projects/${ed.S.id}/files/ground.bin`, { method: 'PUT', body: ground.save() }); f.ground = { file: 'ground.bin', ...(land ? { land } : {}), ...(f.ground?.paint ? { paint: f.ground.paint } : {}) }; } catch (e) { dirty = true; throw e; }
   },
   down(ed, x, y) { over = under(ed, x, y); if (!ground || !over) return; stroke = { level: ground.height(over.x, over.z), at: performance.now() - 16 }; ground.begin(); },
   move(ed, x, y) { if (!ground) return; over = under(ed, x, y); ed.renderer.brush = over && { ...over, radius: set.radius, inner: 1 - set.soft }; dab(ed); ed.paint(); },
   up(ed) { if (!stroke) return; dab(ed); stroke = null; finish(ed, ground.end(), LABELS[set.kind]); },
   frame: dab,
   draw(ed) {
-    const g = ed.scene('ground'), w = ed.scene('water'), e = ed.get('water') ?? {}, put = (v, label, opts) => ed.set('water', v.hide || v.move ? v : undefined, label, opts), n = ground ? ground.tiles.size : 0, percent = (v) => `${Math.round(v * 100)}%`, brush = () => { if (ed.renderer.brush) Object.assign(ed.renderer.brush, { radius: set.radius, inner: 1 - set.soft }); };
+    const g = ed.scene('ground'), w = ed.scene('water'), e = ed.get('water') ?? {}, put = (v, label, opts) => ed.set('water', v.hide || v.move || v.only ? v : undefined, label, opts), n = ground ? ground.tiles.size : 0, percent = (v) => `${Math.round(v * 100)}%`, brush = () => { if (ed.renderer.brush) Object.assign(ed.renderer.brush, { radius: set.radius, inner: 1 - set.soft }); };
     return [el('header', {}, el('h2', { textContent: 'Terrain' }), muted(n ? 'The ground of this map is changed.' : 'Shape the ground and set the level of the water.')),
       g && section('Shape the ground', 'ground', ground ? [el('div', { className: 'actions five' }, BRUSHES.map(([k, name, ico, tip]) => button(name, () => { set.kind = k; ed.drawPanel(true); }, { ico, title: tip, cls: set.kind === k ? 'on' : '' }))),
         slider('Size', set.radius, { min: 1, max: 80, step: 0.5, show: (v) => `${v} m`, onInput: (v) => { set.radius = v; brush(); } }), slider('Strength', set.power, { min: 0.05, max: 1, show: percent, onInput: (v) => { set.power = v; } }), slider('Soft edge', set.soft, { min: 0.1, max: 1, step: 0.05, show: percent, onInput: (v) => { set.soft = v; brush(); } }), set.kind === 'natural' && slider('Distance between bumps', set.size, { min: 4, max: 80, step: 1, show: (v) => `${v} m`, onInput: (v) => { set.size = v; } }),

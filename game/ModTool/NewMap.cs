@@ -29,6 +29,7 @@ sealed partial class NewMaps
         public string cover, about;                       // a picture (jpg) for Kyber, and a text for the menus
         public string instead;                            // the level of the game whose place it takes in the menus
         public bool menus = true;                         // offered in the menus of the game
+        public Dictionary<string, string> places;         // own names for the command posts ("A" to "H") and for the area ("area")
     }
     public string title, description;
     public List<Map> maps = new List<Map>();
@@ -58,14 +59,14 @@ sealed partial class NewMaps
     public static string Publish(EditFile input, Scene scene, Edited edited, string output, NewMaps into = null)
     {
         var t = input.target; var level = Am.GetEbxEntry(scene.level); var map = new Map { from = level.Name, about = input.about }; if (scene.bare) map.without.Add(Scenery(level) ?? throw new Exception("The land of this map can't be used without its scenery.")); var play = Maps.Play(level.Name);
-        if (t?.kind == "new") { map.name = t.name; map.path = t.path; map.menus = t.menus; map.modes = t.modes; if (t.cover != null) map.cover = Path.Combine(input.files, Path.GetFileName(t.cover)); }
+        if (t?.kind == "new") { map.name = t.name; map.path = t.path; map.menus = t.menus; map.modes = t.modes; map.places = t.places; if (t.cover != null) map.cover = Path.Combine(input.files, Path.GetFileName(t.cover)); }
         else
         {
             var place = Am.GetEbxEntry(t?.level ?? scene.level); if (place?.Type != "LevelData") throw new Exception(t.level + " is not a level of the game."); string key = KeyOf(place.Name);
             map.name = input.title; map.path = $"Custom/Levels/{key}_Replaced/{key}_Replaced"; map.instead = place.Name; map.modes = play.Intersect(Maps.Play(place.Name)).ToList(); if (map.modes.Count == 0) throw new Exception($"{KeyOf(level.Name)} and {key} have no game mode in common, so one can't take the place of the other. Choose another map, or make a planet of its own.");
         }
         if (string.IsNullOrWhiteSpace(map.name) || map.name.Length > 60) throw new Exception("The planet needs a name of at most 60 letters."); var not = (map.modes ?? play).FirstOrDefault(x => !play.Contains(x)); if (not != null) throw new Exception($"{KeyOf(level.Name)} has no game mode {not}.");
-        var p = into ?? new NewMaps { title = input.title, description = input.description }; p.maps.Add(map); map.modes = map.modes ?? play; Game.Progress(78, "Making " + map.name); Drop(edited, level, map.modes); p.Make(map, edited); if (into == null) p.Finish(output);
+        var p = into ?? new NewMaps { title = input.title, description = input.description }; p.maps.Add(map); map.modes = map.modes ?? play; Game.Progress(78, "Making " + map.name); if (map.places?.Count > 0) p.NamePlaces(scene, map, edited); Drop(edited, level, map.modes); p.Make(map, edited); if (into == null) p.Finish(output);
         return p.everywhere.Count == 0 ? "" : $", {p.everywhere.Count} shared files also change on the original map";
     }
 
@@ -79,7 +80,7 @@ sealed partial class NewMaps
         try
         {
             // Kyber looks for the list of maps only in mods of this category.
-            new FrostyProject().WriteToMod(temp, new ModSettings { Title = p.title, Author = "Map editor", Category = "Map", Version = "1", Description = p.description ?? "", Link = "" }, false, CancellationToken.None);
+            new FrostyProject().WriteToMod(temp, new ModSettings { Title = p.title, Author = "Map editor", Category = "Map", Version = "1", Description = p.description ?? "", Link = "" }, false, CancellationToken.None); FieldOrder.Check();
             byte[] listing = p.List(); AddListing(temp, listing); Game.Progress(94, "Checking the finished mod"); p.Verify(temp, listing);
             if (File.Exists(output)) File.Delete(output); File.Move(temp, output);
         }

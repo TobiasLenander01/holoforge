@@ -13,9 +13,9 @@ using Newtonsoft.Json;
 
 static class Catalogue
 {
-    public const int Format = 1;
+    public const int Format = 2;
     static AssetManager Am => Game.Am;
-    sealed class Item { public string name, mesh, cat, sub, planet = ""; public int[] maps; public float[] size; [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public int[] shaders; [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string why; [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public bool simple; }
+    sealed class Item { public string name, mesh, cat, sub, planet = ""; public int[] maps; public float[] size; [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public int[] shaders; [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string why; [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public bool simple; [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public bool leaves; }
 
     static bool Has(string text, string pattern) => Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase);
 
@@ -96,7 +96,7 @@ static class Catalogue
                 var mesh = (EbxAssetEntry)Game.Target(((dynamic)asset.RootObject).Object.Internal.Mesh); if (!GameAssets.IsModel(mesh)) return; var need = Shaders.Of(mesh); if (need.Count == 0) return;
                 var maps = e.Bundles.Select(place).Where(m => m != null).Distinct().ToArray(); var (cat, sub) = Group(e.Name); string planet = Planet(e.Name);
                 if (planet == "") { var on = maps.Select(m => Planet(m)).Distinct().ToList(); if (on.Count == 1) planet = on[0]; }
-                found.Add((new Item { name = e.Name, mesh = mesh.Name, cat = cat, sub = sub, planet = planet, size = Size(mesh), why = why, simple = why == null && Simple(mesh) }, need, maps));
+                found.Add((new Item { name = e.Name, mesh = mesh.Name, cat = cat, sub = sub, planet = planet, size = Size(mesh), why = why, simple = why == null && Simple(mesh, false), leaves = why == null && Simple(mesh, true) && !Simple(mesh, false) }, need, maps));
             }
             catch (Exception x) { System.Threading.Interlocked.Increment(ref bad); Console.Error.WriteLine($"Skipped {e.Name}: {x.Message}"); }
         });
@@ -108,7 +108,7 @@ static class Catalogue
         Game.Progress(100, $"{list.Count} objects, {list.Count(i => i.why == null)} of them for other maps" + (bad > 0 ? $", {bad} could not be read" : ""));
     }
 
-    static bool Simple(EbxAssetEntry mesh) { try { new Lookalike(mesh); return true; } catch (Exception) { return false; } }
+    static bool Simple(EbxAssetEntry mesh, bool leaves) { try { new Lookalike(mesh, leaves); return true; } catch (Exception) { return false; } }
 
     // Width, height and depth in metres. A model file starts with its lowest and highest corner.
     static float[] Size(EbxAssetEntry mesh)

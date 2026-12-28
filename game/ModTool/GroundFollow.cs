@@ -73,6 +73,14 @@ sealed class Footing
         return lift;
     }
 
+    // Whether a place is in or on something big that the user removed, such as a wreck. Counts only objects of the same game mode, because another mode can still have its own, and no flat ones such as painted shadows.
+    public bool Gone(double x, double y, double z, string group)
+    {
+        const double r = 6; if (placed == null) return false; if (cells.TryGetValue(((int)Math.Floor(x / Cell), (int)Math.Floor(z / Cell)), out var list)) foreach (var p in list)
+        { var b = scene.meshes[p.mesh].box; if (p.x1 - p.x0 < 30 && p.z1 - p.z0 < 30 || b[3] - b[0] < 1 || b[4] - b[1] < 1 || b[5] - b[2] < 1 || x < p.x0 || x > p.x1 || z < p.z0 || z > p.z1 || y < p.low - r || y > p.high + r || scene.layers[scene.objects[p.thing][1]].group != group) continue; if (placed(p.thing) == null) return true; }
+        return false;
+    }
+
     // How far the nearest surface of a model is above or below a place.
     double Surface(Piece p, double x, double y, double z)
     {
@@ -93,7 +101,7 @@ sealed class Footing
 // All of it is read from the game's own files. What the editor already moved, and what is far from the ground, stays.
 sealed class GroundFollow
 {
-    readonly ExportContext c; readonly Footing foot; readonly HashSet<(string, int)> drawn = new HashSet<(string, int)>(); readonly HashSet<Guid> killers = new HashSet<Guid>(); readonly HashSet<object> killing = new HashSet<object>(new Same());
+    readonly ExportContext c; readonly Footing foot; readonly HashSet<(string, int)> drawn = new HashSet<(string, int)>(); readonly HashSet<Guid> killers = new HashSet<Guid>(), fires = new HashSet<Guid>(); readonly HashSet<object> killing = new HashSet<object>(new Same());
     string file; Mat world, back; List<object> now; int moved; public int spawns, posts, others, old;
     const float Enough = 0.01f, Room = 2; // smaller moves are left out; how close to the ground a volume has to come to belong to it
     sealed class Same : IEqualityComparer<object> { bool IEqualityComparer<object>.Equals(object a, object b) => ReferenceEquals(a, b); public int GetHashCode(object o) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(o); }
@@ -104,10 +112,19 @@ sealed class GroundFollow
 
     // Empty land: what belonged to the old buildings but can't be seen in the editor. Invisible walls, planes that hide what is behind them, the light of lamps, indoor smoke.
     // Only in layers of the map itself and those that all game modes share. What one game mode brings stays, and so do weather and battles far away. Burning wrecks and pillars of smoke go too, also the ones that can be seen from afar.
-    static readonly Regex oneMode = new Regex("^(FantasyBattle|Mode|Hero|HvsV|TeamDeath|Planetary|Outro|Lobby|EOR|Skirmish|Cinematic)", RegexOptions.IgnoreCase),
+    static readonly Regex oneMode = new Regex("^(FantasyBattle|Mode|Hero|HvsV|TeamDeath|Planetary|Outro|Lobby|EOR|Skirmish|Cinematic|Dread|Venator)", RegexOptions.IgnoreCase), // the last two are ships in the sky that a mode is played in
         inside = new Regex("indoor|int[eh]rior|god_?ray|steam|smoke|fire|drips|incense|cavern|brokenequipment|electricit", RegexOptions.IgnoreCase), away = new Regex("far|beyon|_bg_", RegexOptions.IgnoreCase), burning = new Regex("wreck|smoke_?(stack|pillar)|burn|fire_?smoke|smoke_?rising", RegexOptions.IgnoreCase), darkVe = new Regex("No_?Sun|Sun_?OFF|Interior|Basement|Underwater", RegexOptions.IgnoreCase); // "interior" is misspelled in some names
-    const double Under = 500; bool shared;
-    bool Old(object o, string type) => shared && !Kills(o) && (type == "OBBCollisionEntityData" || type == "SphereCollisionEntityData" || type.StartsWith("Occluder") || type == "SimpleVolumetricsEntityData" || Regex.IsMatch(type, "^Pbr(Sphere|Spot|Rectangular|Tube)LightEntityData$") || type == "VisualEnvironmentReferenceObjectData" && darkVe.IsMatch(NameOf(o)) || type == "EffectReferenceObjectData" && (burning.IsMatch(NameOf(o)) || inside.IsMatch(NameOf(o)) && !away.IsMatch(NameOf(o))));
+    // What shows the old place in every layer, also in those of one game mode: the people who live there, and their boats. Things that blow up go with the vehicles that stood there; the battle in the sky belongs to the modes and stays.
+    static readonly Regex locals = new Regex("wookie|catamaran|gungan|ewok|villager|civilian", RegexOptions.IgnoreCase), blast = new Regex("destruct|explo", RegexOptions.IgnoreCase), wreck = new Regex("wreck|burn|smoke|_fire_|damage_?decal|damaged_decal", RegexOptions.IgnoreCase);
+    const double Under = 500; bool shared; string group;
+    static string EffectOf(object o, string type) => type == "EffectReferenceObjectData" ? NameOf(o) : type == "WSVFXEntityData" ? ((EbxAssetEntry)Game.Target(((dynamic)o).Effect))?.Name.Split('/').Last() ?? "" : "";
+    bool Left(object o, string type)
+    {
+        if (!c.scene.bare) return false; string effect = EffectOf(o, type); if (locals.IsMatch(effect)) return true; if (shared) return Burns(o) || type == "EffectReferenceObjectData" && blast.IsMatch(effect);
+        // The fires on a wreck go with the wreck. In a mode that keeps it they stay.
+        if (type != "EffectReferenceObjectData" && type != "SpatialPrefabReferenceObjectData" || !wreck.IsMatch(NameOf(o))) return false; var at = Mat.From(((dynamic)o).BlueprintTransform).Then(world); return foot.Gone(at.V[9], at.V[10], at.V[11], group);
+    }
+    bool Old(object o, string type) => Left(o, type) || shared && !Kills(o) && (type == "OBBCollisionEntityData" || type == "SphereCollisionEntityData" || type.StartsWith("Occluder") || type == "SimpleVolumetricsEntityData" || Regex.IsMatch(type, "^Pbr(Sphere|Spot|Rectangular|Tube)LightEntityData$") || type == "VisualEnvironmentReferenceObjectData" && darkVe.IsMatch(NameOf(o)) || type == "EffectReferenceObjectData" && (burning.IsMatch(NameOf(o)) || inside.IsMatch(NameOf(o)) && !away.IsMatch(NameOf(o))));
 
     public GroundFollow(ExportContext c, Footing foot) { this.c = c; this.foot = foot; }
 
@@ -115,26 +132,27 @@ sealed class GroundFollow
     {
         var files = c.scene.layers.GroupBy(l => l.file).Select(g => (layer: g.First(), asset: Game.Load(g.Key))).ToList(); var layers = files.Select(f => f.layer.file).ToList();
         foreach (var o in c.scene.objects) { var item = c.scene.items[o[2]]; if (o[0] == 0 && item.parts.Count > 0 && !Posts.IsMatch(item.name) && !Starts.IsMatch(item.name)) drawn.Add((c.scene.layers[o[1]].file, o[3])); }
-        string home = c.scene.level.Substring(0, c.scene.level.LastIndexOf('/') + 1); foreach (var a in files.Select(f => f.asset).Concat(Game.Am.EnumerateEbx("SubWorldData").Concat(Game.Am.EnumerateEbx("LevelData")).Where(e => e.Name.StartsWith(home, StringComparison.OrdinalIgnoreCase) && !layers.Contains(e.Name, StringComparer.OrdinalIgnoreCase)).Select(e => Game.Load(e.Name)))) Killers(a);
+        string home = c.scene.level.Substring(0, c.scene.level.LastIndexOf('/') + 1); foreach (var a in files.Select(f => f.asset).Concat(Game.Am.EnumerateEbx("SubWorldData").Concat(Game.Am.EnumerateEbx("LevelData")).Where(e => e.Name.StartsWith(home, StringComparison.OrdinalIgnoreCase) && !layers.Contains(e.Name, StringComparer.OrdinalIgnoreCase)).Select(e => Game.Load(e.Name)))) Marked(a);
         foreach (var (layer, asset) in files)
         {
-            file = layer.file; shared = c.scene.bare && !oneMode.IsMatch(layer.group ?? ""); world = new Mat(layer.matrix); back = world.Inverse(); now = null; int i = -1; var objects = asset.Objects.ToList(); foreach (object o in objects) { i++; moved = 0; if (Old(o, o.GetType().Name)) { if (!c.Skip("old")) Bury(o, i); if (moved > 0) old++; continue; } if (c.Skip("things")) continue; One(o, i); if (moved == 0) continue; string t = o.GetType().Name; if (Starts.IsMatch(t) && !t.Contains("Shape") || Starts.IsMatch(NameOf(o))) spawns++; else if (Posts.IsMatch(NameOf(o))) posts++; else others++; } if (!c.Skip("things")) Tracks(objects);
+            file = layer.file; group = layer.group; shared = c.scene.bare && !oneMode.IsMatch(group ?? ""); world = new Mat(layer.matrix); back = world.Inverse(); now = null; int i = -1; var objects = asset.Objects.ToList(); foreach (object o in objects) { i++; moved = 0; if (c.scene.bare && !c.Skip("old")) { Calm(o, i); if (moved > 0) { old++; continue; } } if (Old(o, o.GetType().Name)) { if (!c.Skip("old")) Bury(o, i); if (moved > 0) old++; continue; } if (c.Skip("things")) continue; One(o, i); if (moved == 0) continue; string t = o.GetType().Name; if (Starts.IsMatch(t) && !t.Contains("Shape") || Starts.IsMatch(NameOf(o))) spawns++; else if (Posts.IsMatch(NameOf(o))) posts++; else others++; } if (!c.Skip("things")) Tracks(objects);
         }
     }
 
     static string NameOf(object o) => Game.Has(o, "Blueprint") ? ((EbxAssetEntry)Game.Target(((dynamic)o).Blueprint))?.Name.Split('/').Last() ?? "" : "";
 
-    // Volumes that kill whoever falls into them. The game modes tell which they are, by a connection to a "kill" part.
-    void Killers(EbxAsset asset)
+    // Volumes that kill whoever falls into them, and places where a fire of the old land hurts. The game modes tell which they are, by a connection to a "kill" or "fire damage" part.
+    void Marked(EbxAsset asset)
     {
         object root = asset.RootObject; if (!Game.Has(root, "LinkConnections")) return;
         foreach (dynamic l in ((dynamic)root).LinkConnections) { PointerRef a = l.Source, b = l.Target; Find(a, b); Find(b, a); }
         void Find(PointerRef from, PointerRef to)
         {
-            if (from.Type == PointerRefType.Null || to.Type == PointerRefType.Null) return; object o = from.Type == PointerRefType.Internal ? from.Internal : Outside(from); if (o == null || NameOf(o).IndexOf("PF_Kill", StringComparison.OrdinalIgnoreCase) < 0) return;
-            if (to.Type == PointerRefType.Internal) killers.Add((Guid)((dynamic)to.Internal).GetInstanceGuid().ExportedGuid); else killers.Add(to.External.ClassGuid);
+            if (from.Type == PointerRefType.Null || to.Type == PointerRefType.Null) return; object o = from.Type == PointerRefType.Internal ? from.Internal : Outside(from); if (o == null) return; string name = NameOf(o);
+            var set = name.IndexOf("PF_Kill", StringComparison.OrdinalIgnoreCase) >= 0 ? killers : fire.IsMatch(name) ? fires : null; set?.Add(to.Type == PointerRefType.Internal ? (Guid)((dynamic)to.Internal).GetInstanceGuid().ExportedGuid : to.External.ClassGuid);
         }
     }
+    static readonly Regex fire = new Regex("^PF_Fire_?(DMG|Damage)", RegexOptions.IgnoreCase); bool Burns(object o) { if (fires.Count == 0 || Kills(o)) return false; string type = o.GetType().Name; return Regex.IsMatch(type, "^(Sphere|OBB|Capsule|Cylinder)Data$|^Volume.*ShapeData$") && fires.Contains((Guid)((dynamic)o).GetInstanceGuid().ExportedGuid); }
     readonly Dictionary<Guid, Dictionary<Guid, object>> outside = new Dictionary<Guid, Dictionary<Guid, object>>();
     object Outside(PointerRef p)
     {
@@ -158,9 +176,34 @@ sealed class GroundFollow
         {
             dynamic mine = Mine(i); if ((bool)mine.Visible) { mine.Visible = false; Done(i, "Visible"); }
         }
-        string field = Game.Has(o, "BlueprintTransform") ? "BlueprintTransform" : "Transform"; if (Game.Has(o, field)) Move(i, field, Mat.From(o.GetType().GetProperty(field).GetValue(o)).Then(world), -Under);
-        if (Game.Has(o, "Position") && Game.Has(o, "Radius") && o.GetType().Name == "SphereCollisionEntityData") { dynamic mine = Mine(i), p = mine.Position; Lift(p, -Under); mine.Position = p; Done(i, "Position"); }
+        string field = Game.Has(o, "BlueprintTransform") ? "BlueprintTransform" : Game.Has(o, "RawTransformEffectLocation") ? "RawTransformEffectLocation" : "Transform"; if (Game.Has(o, field)) Move(i, field, Mat.From(o.GetType().GetProperty(field).GetValue(o)).Then(world), -Under);
+        if (Game.Has(o, "Position") && Game.Has(o, "Radius") && (o.GetType().Name == "SphereCollisionEntityData" || Burns(o))) { dynamic mine = Mine(i), p = mine.Position; Lift(p, -Under); mine.Position = p; Done(i, "Position"); }
+        if (Game.Has(o, "Points") && Burns(o)) { dynamic mine = Mine(i); for (int k = 0; k < mine.Points.Count; k++) { dynamic v = mine.Points[k]; Lift(v, -Under); mine.Points[k] = v; } Done(i, "Points"); }
     }
+
+    // The sounds of the old place: calls of the people who lived there, and the words at the start of a battle, which name the planet.
+    void Calm(object o, int i)
+    {
+        if (Game.Has(o, "BigWorld"))
+        {
+            PointerRef now = ((dynamic)o).BigWorld; var from = now.Type == PointerRefType.External ? Am.GetEbxEntry(now.External.FileGuid) : null; if (from == null) return;
+            if (!calm.TryGetValue(from.Name, out var made))
+            {
+                // Other maps use the same list of sounds, so this one gets a list of its own.
+                made = null; string name = $"Custom/Levels/{(string.IsNullOrWhiteSpace(c.scene.name) ? "Bare" : c.scene.name)}/Sound/{from.Name.Split('/').Last()}"; var copy = ModelAssets.Copy(from, name); var list = (List<PointerRef>)((dynamic)copy.RootObject).Settings; int all = list.Count;
+                list.RemoveAll(p => p.Type == PointerRefType.Internal && Game.Has(p.Internal, "Sound") && locals.IsMatch(((EbxAssetEntry)Game.Target(((dynamic)p.Internal).Sound))?.Name.Split('/').Last() ?? ""));
+                if (list.Count < all && list.Count > 0) { if (Am.GetEbxEntry(name) != null) throw new Exception("A new file has the same name as an existing one: " + name); copy.Update(); Am.AddEbx(name, copy, Am.GetEbxEntry(file).Bundles.ToArray()); c.AddedEbx(name); made = copy; }
+                calm[from.Name] = made;
+            }
+            if (made == null) return; dynamic mine = Mine(i); mine.BigWorld = ModelAssets.To(made); c.Open(file).AddDependency(made.FileGuid); Done(i, "BigWorld");
+        }
+        else if (o.GetType().Name == "VoiceOverEventEntityData" && ((dynamic)o).VoEvent is PointerRef e && e.Type == PointerRefType.External)
+        {
+            var entry = Am.GetEbxEntry(e.External.FileGuid); object said = entry == null ? null : Game.Load(entry.Name).Objects.FirstOrDefault(x => (Guid)((dynamic)x).GetInstanceGuid().ExportedGuid == e.External.ClassGuid);
+            if (said == null || !Game.Has(said, "Name") || !Regex.IsMatch(((dynamic)said).Name.ToString(), "_Cinematic(_[A-Za-z0-9]+)?_Intro$")) return; dynamic mine = Mine(i); mine.TriggerDelay = 86400f; Done(i, "TriggerDelay"); // a day later, so never; nothing waits for it
+        }
+    }
+    static AssetManager Am => Game.Am; readonly Dictionary<string, EbxAsset> calm = new Dictionary<string, EbxAsset>(StringComparer.OrdinalIgnoreCase);
 
     void One(object o, int i)
     {

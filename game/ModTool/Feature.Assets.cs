@@ -16,7 +16,7 @@ sealed class AssetsFeature : Feature
     static AssetManager Am => Game.Am;
     const int MaxPlaced = 2000, MaxKinds = 80;
     const string NoShader = "This map lacks the material it is drawn with.";
-    sealed class Info { public bool possible; [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string why; public string bundle; public int layer; public List<int> layers; public object limits, refused; public bool simple; }
+    sealed class Info { public bool possible; [JsonProperty(NullValueHandling = NullValueHandling.Ignore)] public string why; public string bundle; public int layer; public List<int> layers; public object limits, refused; public bool simple; [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)] public bool leaves; }
     sealed class Placed { public string asset; public float[] m; public int? layer; }
     sealed class Edits { public List<Placed> placed = new List<Placed>(); public bool extraShaders; }
 
@@ -38,7 +38,7 @@ sealed class AssetsFeature : Feature
         if (hosts == null) return new Info { why = "This map has no part that new objects could be added to." };
         if (!Am.EnumerateRes(Shaders.Files[0]).Any(r => r.Bundles.Any(c.level.Bundles.Contains))) return new Info { why = "This map keeps its shaders in a way the editor does not know." };
         var layers = hosts.OrderByDescending(i => scene.layers[i].placed).ThenByDescending(i => count[i]).ToList(); var have = Shaders.On(c.level, Shaders.All()).Select(Shaders.Name).OrderBy(s => s, StringComparer.Ordinal);
-        return new Info { possible = true, bundle = Am.GetBundleEntry(hosts.Key).Name, layer = layers[0], layers = layers.OrderBy(i => i).ToList(), limits = new { placed = MaxPlaced, kinds = MaxKinds }, refused = new { reasons = new[] { NoShader }, shaders = have }, simple = simple };
+        return new Info { possible = true, bundle = Am.GetBundleEntry(hosts.Key).Name, layer = layers[0], layers = layers.OrderBy(i => i).ToList(), limits = new { placed = MaxPlaced, kinds = MaxKinds }, refused = new { reasons = new[] { NoShader }, shaders = have }, simple = simple, leaves = simple && Donor.Leaves(c.level, hosts.Key) != null };
     }
 
     static Dictionary<int, EbxAssetEntry> looks;
@@ -64,17 +64,18 @@ sealed class AssetsFeature : Feature
             var mesh = (EbxAssetEntry)Game.Target(((dynamic)asset.RootObject).Object.Internal.Mesh); need[kind.Key] = (entry, asset, mesh, Shaders.Of(mesh));
         }
         Game.Progress(25, "Checking shaders"); var missing = new HashSet<(Guid, int)>(need.Values.SelectMany(x => x.shaders)); missing.ExceptWith(Shaders.On(level, missing)); if (missing.Count > 0 && e.extraShaders) { ExtraShaders(c, level, missing); missing.Clear(); }
-        var failed = need.Values.Where(n => n.shaders.Overlaps(missing)).Select(n => (n, why: NotSimple(info, n.mesh))).Where(x => x.why != null).ToList(); int others = failed.Count - 1;
+        Donor leaf = info.simple && need.Values.Any(n => n.shaders.Overlaps(missing)) ? Donor.Leaves(level, bundle) : null;
+        var failed = need.Values.Where(n => n.shaders.Overlaps(missing)).Select(n => (n, why: NotSimple(info, n.mesh, leaf != null))).Where(x => x.why != null).ToList(); int others = failed.Count - 1;
         if (others >= 0) throw new Exception($"{Short(failed[0].n.entry.Name)}{(others > 0 ? $" and {others} other {(others == 1 ? "object" : "objects")}" : "")} cannot be placed here: this map does not have the shaders needed, and {failed[0].why}. Remove {(others > 0 ? "them" : "it")} to make the mod.");
 
-        var cargo = new Cargo(GameAssets.Loaded(level, bundle)); ModelAssets assets = null; var pictures = new Dictionary<string, EbxAsset>(); int done = 0, simple = 0; string home = "custom/" + System.Text.RegularExpressions.Regex.Replace(c.scene.name.ToLower(), "[^a-z0-9]+", "_") + "/game/";
+        var cargo = new Cargo(GameAssets.Loaded(level, bundle)); ModelAssets assets = null, leaves = null; var pictures = new Dictionary<string, EbxAsset>(); int done = 0, simple = 0; string home = "custom/" + System.Text.RegularExpressions.Regex.Replace(c.scene.name.ToLower(), "[^a-z0-9]+", "_") + "/game/";
         foreach (var kind in kinds)
         {
             string name = Short(kind.Key); Game.Progress(28 + 38 * done++ / kinds.Count, "Getting " + name); var n = need[kind.Key]; var blueprints = new List<EbxAsset> { n.asset };
             try
             {
                 if (!n.shaders.Overlaps(missing)) cargo.Add(n.entry);
-                else { if (assets == null) assets = new ModelAssets(c, Donor.From(Am.GetEbxEntry(DonorOf(c))) ?? throw new Exception("the map has no simple model to start from"), bundle); blueprints = Simple(n.entry, n.mesh, home, assets, cargo, pictures); simple++; }
+                else { if (assets == null) assets = new ModelAssets(c, Donor.From(Am.GetEbxEntry(DonorOf(c))) ?? throw new Exception("the map has no simple model to start from"), bundle); if (leaves == null && leaf != null) leaves = new ModelAssets(c, leaf, bundle); blueprints = Simple(n.entry, n.mesh, home, assets, leaves, cargo, pictures); simple++; }
             }
             catch (Exception x) when (!(x is OutOfMemoryException)) { throw new Exception($"{name} cannot be placed here: {x.Message.TrimEnd('.')}."); }
             foreach (var p in kind) foreach (var asset in blueprints)
@@ -97,18 +98,35 @@ sealed class AssetsFeature : Feature
     }
 
     static string DonorOf(ExportContext c) => (string)((JToken)c.scene.features["models"])["donor"];
-    static string NotSimple(Info info, EbxAssetEntry mesh) { if (!info.simple) return "the map has no simple model to replace them"; try { new Lookalike(mesh); return null; } catch (Exception x) when (!(x is OutOfMemoryException)) { return x.Message; } }
+    static string NotSimple(Info info, EbxAssetEntry mesh, bool leaves) { if (!info.simple) return "the map has no simple model to replace them"; try { new Lookalike(mesh, leaves); return null; } catch (Exception x) when (!(x is OutOfMemoryException)) { return x.Message; } }
 
-    // The object with the ordinary shader for props. One blueprint per material; the first one is a copy of the object's own, with its collision.
-    static List<EbxAsset> Simple(EbxAssetEntry entry, EbxAssetEntry mesh, string home, ModelAssets assets, Cargo cargo, Dictionary<string, EbxAsset> pictures)
+    // Trees need to be seen from far away, and to cast shadows there: every map with this group of distances shows its largest things with it.
+    const string Far = "LodGroups/LodGroupGenericHuge";
+
+    // The object with the ordinary shader for props, and that of a plant for cut-out leaves. One blueprint per material; the first one is a copy of the object's own, with its collision.
+    static List<EbxAsset> Simple(EbxAssetEntry entry, EbxAssetEntry mesh, string home, ModelAssets assets, ModelAssets leaves, Cargo cargo, Dictionary<string, EbxAsset> pictures)
     {
-        var like = new Lookalike(mesh); var model = like.Model(); var made = new List<EbxAsset>(); PointerRef distances = ((dynamic)Am.GetEbx(mesh, true).RootObject).LodGroup; var group = Game.Target(distances); if (group != null) cargo.Add(group); string Name(EbxAssetEntry e) => home + Short(e.Name).ToLower() + "_" + TexturesFeature.FileName(e.Name);
+        var like = new Lookalike(mesh, leaves != null); var model = like.Model(); var made = new List<EbxAsset>(); PointerRef distances = ((dynamic)Am.GetEbx(mesh, true).RootObject).LodGroup; var group = Game.Target(distances);
+        if (like.Leafy && like.Height >= 10) { group = Am.GetEbxEntry(Far) ?? throw new Exception("a file it needs is missing"); distances = ModelAssets.To(Am.GetEbx(group, true)); }
+        if (group != null) cargo.Add(group); string Name(EbxAssetEntry e) => home + Short(e.Name).ToLower() + "_" + TexturesFeature.FileName(e.Name);
         EbxAsset Once(string name, Func<EbxAsset> make) => pictures.TryGetValue(name, out var a) ? a : pictures[name] = make();
+        // All parts of a leafy object share one box, so that they change and vanish together.
+        var whole = like.Leafy ? ModelFile.Box(model.Lods.SelectMany(l => l.Values)) : null; bool solid = ((IEnumerable<object>)Am.GetEbx(entry, true).Objects).Any(o => o.GetType().Name == "RigidBodyData"); if (like.Parts && solid) throw new Exception("it has several parts"); var trunk = solid ? null : like.Trunk(model);
         for (int i = 0; i < like.Skins.Count; i++)
         {
+            int k = i; if (like.Skins[i].Cut)
+            {
+                var s = like.Skins[i]; string flat = s.Normal == null ? home + "flat_ns" : Name(s.Normal) + "_ns"; var ca = Once(Name(s.Colour) + "_ca", () => Lookalike.Leaves(s, Name(s.Colour) + "_ca", leaves)); var ns = Once(flat, () => Lookalike.LeafBumps(s.Normal, flat, leaves));
+                Finish(i, Once(Name(mesh) + "_" + i, () => leaves.Mesh(Name(mesh) + "_" + k, model, k, (ca, ns), group == null ? (PointerRef?)null : distances, whole))); continue;
+            }
             var skin = like.Skins[i]; var colour = Once(Name(skin.Colour) + "_cs", () => Lookalike.Colour(skin.Colour, Name(skin.Colour) + "_cs", assets, cargo)); string bumps = skin.Normal == null ? home + "flat_nam" : Name(skin.Normal) + "_nam";
-            var normal = Once(bumps, () => Lookalike.Bumps(skin.Normal, bumps, assets)); int k = i; var shape = Once(Name(mesh) + "_" + i, () => assets.Mesh(Name(mesh) + "_" + k, model, k, (colour, normal), group == null ? (PointerRef?)null : distances));
-            made.Add(i == 0 ? assets.Blueprint(Name(entry), entry, shape) : assets.Blueprint(Name(entry) + "_" + i, shape, ModelFile.Box(model.Lods.Select(l => l[k])), null));
+            var normal = Once(bumps, () => Lookalike.Bumps(skin.Normal, bumps, assets)); var shape = Once(Name(mesh) + "_" + i, () => assets.Mesh(Name(mesh) + "_" + k, model, k, (colour, normal), group == null ? (PointerRef?)null : distances, whole)); Finish(i, shape);
+        }
+        // The first solid part of a tree without collision gets the box around its trunk.
+        void Finish(int i, EbxAsset shape)
+        {
+            bool stem = trunk != null && i == like.Skins.FindIndex(s => !s.Cut);
+            made.Add(stem ? assets.Blueprint(Name(entry) + (i == 0 ? "" : "_" + i), shape, whole, trunk) : i == 0 && (solid || !like.Leafy) ? assets.Blueprint(Name(entry), entry, shape) : assets.Blueprint(Name(entry) + (i == 0 ? "" : "_" + i), shape, whole ?? ModelFile.Box(model.Lods.Select(l => l[i])), null));
         }
         cargo.AddNeeds(entry, mesh); return made;
     }

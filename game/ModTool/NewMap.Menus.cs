@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using Frosty.Core;
 using Frosty.Core.IO;
 using Frosty.Core.Mod;
@@ -81,6 +82,36 @@ sealed partial class NewMaps
     }
 
     // ---- Names ----
+
+    // What the game shows for a command post and for the place where the battle is. A name in the level is the id of a text: "..._OBJECTIVE_KASHYYYK_A", "..._LEVELS_KACHIRO_BEACH". The names of ships are left as they are.
+    static readonly Regex post = new Regex("_OBJECTIVE_(?:[A-Z0-9_]+_)?([A-H])$"), area = new Regex("^ID_PLAY_SCR_LEVELS_"), ship = new Regex("DREADNOUGHT|DREADNAUGHT|VENATOR|CRUISER|DESTROYER|FRIGATE|SHIP");
+    const string Area = "area";
+
+    // Gives those places names of their own. Only the level's own files change, so the original map keeps its names.
+    void NamePlaces(Scene scene, Map map, Edited edited)
+    {
+        var bad = map.places.FirstOrDefault(p => !Regex.IsMatch(p.Key, "^([A-H]|area)$") || string.IsNullOrWhiteSpace(p.Value) || p.Value.Length > 40); if (bad.Key != null) throw new Exception($"The name for \"{bad.Key}\" can't be used. Names are for the command posts A to H and for \"area\", with 1 to 40 letters.");
+        var found = new Dictionary<string, List<(string file, int i, string id)>>(); foreach (string file in scene.layers.Select(l => l.file).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            int i = -1; foreach (object o in Game.Load(file).Objects)
+            {
+                i++; if (o.GetType().Name != "CheckedLocalizedStringEntityData") continue; string id = ((dynamic)o).Sid.ToString(); var m = post.Match(id); string what = m.Success ? m.Groups[1].Value : area.IsMatch(id) && !ship.IsMatch(id) ? Area : null; if (what == null) continue;
+                if (!found.TryGetValue(what, out var list)) found[what] = list = new List<(string, int, string)>(); list.Add((file, i, id));
+            }
+        }
+        var letters = found.Keys.Where(k => k != Area).OrderBy(k => k).ToList(); string from = KeyOf(map.from);
+        foreach (var p in map.places)
+        {
+            if (!found.TryGetValue(p.Key, out var spots)) throw new Exception(p.Key == Area ? $"The name of the area was not found on {from}, so it can't get another one. Leave out \"area\"." : letters.Count == 0 ? $"The command posts of {from} were not found, so they can't get other names." : $"{from} has no command post {p.Key}. It has {string.Join(", ", letters)}.");
+            var ids = spots.Select(s => s.id).Distinct().ToList(); if (ids.Count > 1) throw new Exception((p.Key == Area ? "The area" : "Command post " + p.Key) + $" of {from} has more than one name in the game ({string.Join(", ", ids)}), so it can't get another one.");
+            string own = "ID_HOLOFORGE_" + KeyOf(map.path).ToUpper() + (p.Key == Area ? "_AREA" : "_POST_" + p.Key); texts.Add(TextId(own), p.Value.Trim());
+            foreach (var (file, i, _) in spots)
+            {
+                if (!edited.files.TryGetValue(file, out var a)) { a = Game.Load(file); edited.files[file] = a; }
+                dynamic text = a.Objects.ElementAt(i); text.Sid = Text(text.Sid, own); a.Update(); Am.ModifyEbx(Am.GetEbxEntry(file).Name, a);
+            }
+        }
+    }
 
     // Names are added to the game's texts in every language. The mod only holds the new ones, so other mods can add theirs.
     void Words()

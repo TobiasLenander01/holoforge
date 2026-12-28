@@ -2,7 +2,7 @@
 import { copyable } from './objects.js';
 import { ASSET } from './project.js';
 
-export const ASSET_FORMAT = 1, KINDS = { placed: 500, kinds: 60 };
+export const ASSET_FORMAT = 2, KINDS = { placed: 2000, kinds: 60 };
 const words = (t) => String(t ?? '').toLowerCase().split(/[\s_/]+/).filter(Boolean), split = (n) => n.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_/]+/g, ' ');
 export const shortName = (name) => name.slice(name.lastIndexOf('/') + 1), key = (name) => shortName(name).toLowerCase();
 
@@ -24,7 +24,7 @@ export function placing(catalogue, section, here) {
   const have = new Set(section?.refused?.shaders), lacks = (catalogue.shaders ?? []).map((s) => !have.has(s)), no = (why) => ({ way: null, why: why[0].toLowerCase() + why.slice(1) });
   return (a) => {
     if (here.has(a.name)) return { way: 'copy', why: null, i: here.get(a.name) }; if (a.why) return no(a.why); if (!section?.possible) return no(section?.why ?? 'This map can\'t take objects from other maps.');
-    if (!(a.shaders ?? []).some((s) => lacks[s])) return { way: 'full', why: null }; return a.simple && section.simple ? { way: 'simple', why: null } : no(section.refused?.reasons?.[0] ?? 'This map lacks what it needs to be drawn.');
+    if (!(a.shaders ?? []).some((s) => lacks[s])) return { way: 'full', why: null }; return (a.simple && section.simple) || (a.leaves && section.leaves) ? { way: 'simple', why: null } : no(section.refused?.reasons?.[0] ?? 'This map lacks what it needs to be drawn.');
   };
 }
 // Best first: what the map has, then as in the game, simpler, and not possible.

@@ -6,11 +6,11 @@ export const LIMIT = { models: 40, placed: 500 };
 export const newId = (list) => { let n = 1; while (list.some((m) => m.id === `m${n}`)) n++; return `m${n}`; };
 
 // files: [{ name, bytes }]. height: metres, or null to keep the size in the file. store(name, bytes) saves a file and gives the name it got.
-export async function importModel(files, list, { name, height = null, scale = 1, pivot = 'bottom', collision = 'box' }, store) {
+export async function importModel(files, list, { name, height = null, scale = 1, pivot = 'bottom', collision = 'box', backdrop = false }, store) {
   const source = readSource(files); if (height) { const tall = buildModel(source, { scale: 1, pivot, wanted: 200 }).report.size[1]; if (tall < 1e-6) throw new Error('This model is flat, so its height can\'t be set. Use a scale.'); scale = height / tall; }
   const { bytes, images, report } = buildModel(source, { scale, pivot }), id = newId(list), pictures = {}, base = `model-${id}`;
   const file = await store(`${base}.model`, bytes); for (const i of images) pictures[i.name] = await store(`${base}-${i.name}`, i.bytes);
-  return { entry: { id, name: String(name || report.name || 'Model').slice(0, 60), file, pictures, collision, box: readModel(bytes).box.map((v) => +v.toFixed(3)) }, report };
+  return { entry: { id, name: String(name || report.name || 'Model').slice(0, 60), file, pictures, collision, ...(backdrop ? { backdrop: true } : {}), box: readModel(bytes).box.map((v) => +v.toFixed(3)) }, report };
 }
 
 // What the 3D view needs: 5 numbers per point, one part per material.

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using FrostySdk.Ebx;
 using FrostySdk.IO;
 using FrostySdk.Managers;
 using Newtonsoft.Json.Linq;
@@ -13,6 +14,7 @@ sealed class ModelsFeature : Feature
     public override string Key => "models";
     static AssetManager Am => Game.Am;
     const int MaxModels = 40, MaxPlaced = 500;
+    const string Far = "LodGroups/LodGroupGenericGargantuan"; // the game's distances for its largest scenery: full detail up to 1 km, visible up to 15 km
     sealed class Info { public bool possible; public string why, donor, bundle; public int layer; public List<int> layers; public object limits; }
 
     public override object Import(ImportContext c)
@@ -42,7 +44,7 @@ sealed class ModelsFeature : Feature
 
     static bool Pictures(dynamic look) { int n = 0; foreach (dynamic p in look.TextureParameters) if ((string)p.ParameterName == "_BaseColor" || (string)p.ParameterName == "_Normal") n++; return n == 2; }
 
-    sealed class Model { public string id, file, name, collision; public Dictionary<string, string> pictures = new Dictionary<string, string>(); }
+    sealed class Model { public string id, file, name, collision; public bool backdrop; public Dictionary<string, string> pictures = new Dictionary<string, string>(); }
     sealed class Placed { public string model; public float[] m; public int? layer; }
     sealed class Edits { public List<Model> models = new List<Model>(); public List<Placed> placed = new List<Placed>(); }
 
@@ -55,6 +57,7 @@ sealed class ModelsFeature : Feature
         if (used.Select(m => m.id).Distinct().Count() != used.Count || e.placed.Any(p => used.All(m => m.id != p.model))) throw new Exception("The list of your own models is damaged.");
         int bundle = Am.GetBundleId(info.bundle); var donor = Donor.From(Am.GetEbxEntry(info.donor)); if (bundle < 0 || donor == null) throw new Exception("The game was updated since this map was opened. Load the map from the game again.");
         var assets = new ModelAssets(c, donor, bundle); string home = "custom/" + Regex.Replace(c.scene.name.ToLower(), "[^a-z0-9]+", "_") + "/"; int done = 0;
+        PointerRef? far = null; if (used.Any(m => m.backdrop)) { var group = Am.GetEbxEntry(Far) ?? throw new Exception("The game's settings for far scenery are missing."); var cargo = new Cargo(GameAssets.Loaded(Am.GetEbxEntry(c.scene.level), bundle)); cargo.Add(group); cargo.Load(c, bundle); far = ModelAssets.To(Am.GetEbx(group, true)); }
         foreach (var m in used)
         {
             string name = m.name ?? m.file; Game.Progress(25 + 40 * done++ / used.Count, "Preparing " + name); string file = c.UserFile(m.file); var model = new ModelFile(file); var pics = new Dictionary<string, Pic>();
@@ -64,7 +67,7 @@ sealed class ModelsFeature : Feature
             var whole = ModelFile.Box(model.Lods[0].Values);
             for (int i = 0; i < model.Materials.Count; i++)
             {
-                string part = model.Materials.Count == 1 ? path : path + "_" + (i + 1); var mesh = assets.Mesh(part, model, i, Picture); var box = ModelFile.Box(new[] { model.Lods[0][i] });
+                string part = model.Materials.Count == 1 ? path : path + "_" + (i + 1); var mesh = assets.Mesh(part, model, i, Picture, m.backdrop ? far : null); var box = ModelFile.Box(new[] { model.Lods[0][i] });
                 var blueprint = assets.Blueprint(part, mesh, ModelFile.Box(model.Lods.Select(l => l[i])), solid == "boxes" ? box : solid == "box" && i == 0 ? whole : null);
                 foreach (var p in e.placed.Where(p => p.model == m.id))
                 {

@@ -19,7 +19,7 @@ sealed class EditFile
 {
     public sealed class Edit { public int i; public float[] m; public bool remove; }
     // Where the map goes: a planet of its own ("new"), or the place of a map of the game ("replace"). Without it, the map replaces itself.
-    public sealed class Target { public string kind, name, path, level, cover; public List<string> modes; public bool menus = true; }
+    public sealed class Target { public string kind, name, path, level, cover; public List<string> modes; public bool menus = true; public Dictionary<string, string> places; }
     public Target target; public string about; // about: a text for the menus
     public string title, description;
     public List<Edit> edits = new List<Edit>(), copies = new List<Edit>();
@@ -116,7 +116,7 @@ sealed class Exporter
         string temp = output + ".tmp"; Directory.CreateDirectory(Path.GetDirectoryName(output));
         try
         {
-            new FrostyProject().WriteToMod(temp, new ModSettings { Title = input.title, Author = "Map editor", Category = "Map", Version = "1", Description = input.description ?? "", Link = "" }, false, CancellationToken.None);
+            new FrostyProject().WriteToMod(temp, new ModSettings { Title = input.title, Author = "Map editor", Category = "Map", Version = "1", Description = input.description ?? "", Link = "" }, false, CancellationToken.None); FieldOrder.Check();
             Game.Progress(90, "Checking the finished mod"); Verify(temp);
             if (File.Exists(output)) File.Delete(output);
             File.Move(temp, output);

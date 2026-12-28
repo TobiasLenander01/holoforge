@@ -46,10 +46,10 @@ sealed class GroundFeature : Feature
         var was = Game.ReadAll(Am.GetRes(res)); if (c.scene.bare && !c.Skip("land")) { var land = new HeightTree(was); land.Close(); land.Even(); } // as the editor showed it
         var tree = new HeightTree((byte[])was.Clone()); int clipped = c.Skip("land") ? 0 : tree.Apply(change); if (!c.Skip("land") && was.SequenceEqual(tree.d)) return;
         if (!c.Skip("land")) Check(new HeightTree(was), new HeightTree(tree.d), change);
-        if (!c.Skip("land")) c.Res(res.Name, c.scene.bare && !c.Skip("paint") ? Repaint(c, res.Name, tree, change) : tree.d);
+        if (!c.Skip("land")) c.Res(res.Name, c.scene.bare && !c.Skip("paint") ? Repaint(c, res.Name, tree, change, edits["paint"] as JObject) : tree.d);
         var cover = GroundCover.Open(c); if (cover != null && !c.Skip("land")) { bool covChanged = c.scene.bare ? cover.HideOld() : cover.Follow(change); if (covChanged) c.Res(cover.resource, cover.d); }
         c.Note("ground reshaped" + (clipped > 0 ? $" (some places reached the {(change.tiles.Values.Any(t => t.Any(v => v < 0)) ? "lowest or " : "")}highest ground this map allows)" : ""));
-        var foot = new Footing(c.scene, c.folder, new HeightTree(was), new HeightTree(c.Skip("land") ? was : tree.d), c.Placed); if (!c.Skip("routes")) Routes(c, home, foot); var things = new GroundFollow(c, foot); things.Run(); if (c.scene.bare && !c.Skip("room")) Room(c, home);
+        var foot = new Footing(c.scene, c.folder, new HeightTree(was), new HeightTree(c.Skip("land") ? was : tree.d), c.Placed); if (!c.Skip("routes")) Routes(c, home, foot); var things = new GroundFollow(c, foot); things.Run(); if (c.scene.bare && !c.Skip("room")) Room(c, home); if (Painted(c, edits["paint"] as JObject)) Plants(c, home, edits["paint"] as JObject);
         if (c.scene.bare) { SurfaceBiome.DisableTerrainOccluder(c, home); SurfaceBiome.ClearCloudShadows(c, home); }
         if (c.Skip("hidden")) { var head = c.Changed(res.Name); if (head != null) { foreach (int at in new[] { 5, 9 }) { float f = BitConverter.ToSingle(head, at); if (f != (at == 5 ? 2 : 5)) throw new Exception("The head of the ground is not the known one."); BitConverter.GetBytes(1f).CopyTo(head, at); } } } // ground that the game takes for hidden is painted as finely as the rest
         if (things.spawns > 0) c.Note($"{things.spawns} spawn point{(things.spawns == 1 ? "" : "s")} moved with the ground"); if (things.posts > 0) c.Note($"{things.posts} command post{(things.posts == 1 ? "" : "s")} and goals moved with the ground"); if (things.old > 0) c.Note($"{things.old} unseen leftovers of the old buildings removed"); if (things.others > 0) c.Note($"{things.others} areas, effects and other things without a model moved with the ground");
@@ -57,6 +57,54 @@ sealed class GroundFeature : Feature
 
     // Maps whose bottom layer is a picture for hills far away, and the layer that shows crisp grass up close.
     static readonly Dictionary<string, int> Near = new Dictionary<string, int> { ["takodana_01"] = 11 };
+
+    // What a painted ground is made of: the layer below everything, those of the two channels (snow, rock), and their colours in the big colour picture.
+    // Kashyyyk_02: 2 is near grass with tufts, 5 sand with waves (its pictures are replaced by snow ones), 16 cliffs seen from far away.
+    static readonly Dictionary<string, (int bottom, int[] tops, float[][] colours)> Painting = new Dictionary<string, (int, int[], float[][])> { ["kashyyyk_02"] = (2, new[] { 5, 16 }, new[] { new[] { 92f, 104, 70 }, new[] { 204f, 207, 212 }, new[] { 114f, 113, 112 } }) };
+    static bool Painted(ExportContext c, JObject paint) => c.scene.bare && (string)paint?["file"] != null && !c.Skip("land") && !c.Skip("paint");
+
+    static PaintPlan Plan(ExportContext c, string name, JObject paint)
+    {
+        var mask = new PaintMask(File.ReadAllBytes(c.UserFile((string)paint["file"]))); bool usual = Painting.TryGetValue(c.scene.level.Split('/').Last().ToLower(), out var way); int? bottom = (int?)paint["base"]; var tops = paint["layers"]?.ToObject<int[]>(); var colours = paint["colours"]?.ToObject<float[][]>();
+        if (!usual && tops == null) throw new Exception("This map has no usual layers for painted ground. Name them in \"base\" and \"layers\"."); var plan = new PaintPlan { mask = mask, bottom = bottom ?? way.bottom, tops = tops ?? way.tops };
+        plan.tops = plan.tops.Take(mask.channels).ToArray(); plan.colours = colours ?? way.colours ?? new[] { new[] { 110f, 110, 110 } }; while (plan.colours.Length <= plan.tops.Length) plan.colours = plan.colours.Append(new[] { 110f, 110, 110 }).ToArray();
+        if (plan.bottom < 0 || plan.tops.Length == 0 || plan.tops.Any(l => l <= plan.bottom || l > 62) || plan.tops.Distinct().Count() != plan.tops.Length || plan.colours.Any(v => v == null || v.Length != 3 || v.Any(q => !(q >= 0 && q <= 255)))) throw new Exception("The layers of the painted ground are not valid: each has to lie above the base, and a colour is three numbers from 0 to 255."); return plan;
+    }
+
+    static byte[] Paint(ExportContext c, string name, HeightTree tree, JObject wanted)
+    {
+        var plan = Plan(c, name, wanted); var sets = Am.GetResEntry(name.Replace(".streamingtree", ".layercombinations")) ?? throw new Exception("The shaders of this ground are not listed."); var known = PaintPlan.Known(Game.ReadAll(Am.GetRes(sets)));
+        if (!plan.Complete(known)) throw new Exception("This map has no shader that shows these layers of the ground together. Choose others."); var full = new GroundPaint(tree.d, tree.End).CoverPainted(plan) ?? throw new Exception("There is too little room for this painted ground.");
+        double off = GroundPaint.CheckPainted(tree.d, full.file, tree.End, plan, known); int colours = new GroundPaint(full.file, tree.End).End; var file = (byte[])full.file.Clone(); new GroundColour(file, colours).Paint(plan); double tone = GroundColour.CheckPainted(full.file, file, colours, plan);
+        Console.Error.WriteLine($"Painted ground: base {plan.bottom}, layers {string.Join(" ", plan.tops)}, silent {string.Join(" ", plan.silent)}; {full.pictures} of {full.room} pictures, {full.squares} squares, finest {full.finest:0.##} m; finest squares {string.Join(", ", full.sizes.OrderBy(p => p.Key).Select(p => $"{p.Value} x {p.Key:0} m"))}; off by {off:0.00} and colours {tone:0.00} of 255");
+        c.Note($"ground painted, as fine as {full.finest:0.##} m"); return file;
+    }
+
+    // Small things the game scatters over the layers in use: only grass may stay. "grass" in the project changes how much of it there is.
+    static void Plants(ExportContext c, string home, JObject paint)
+    {
+        const float none = 0.0001f; float? grass = (float?)paint["grass"]; if (grass < 0 || grass > 2) throw new Exception("The amount of grass has to be between 0 and 2."); if (grass < none) grass = none; if (c.Skip("plants")) return;
+        var res = Am.EnumerateRes((uint)ResourceType.VisualTerrain).FirstOrDefault(r => r.Name.ToLower().StartsWith(home)); var data = Am.EnumerateEbx("TerrainData").FirstOrDefault(e => e.Name.ToLower().StartsWith(home)); if (res == null || data == null) return;
+        var plan = Plan(c, null, paint); var sets = Am.GetResEntry(Resource(home).Name.Replace(".streamingtree", ".layercombinations")); plan.Complete(PaintPlan.Known(Game.ReadAll(Am.GetRes(sets)))); var d = (byte[])(c.Changed(res.Name) ?? Game.ReadAll(Am.GetRes(res))).Clone(); string text = System.Text.Encoding.ASCII.GetString(d);
+        var asset = c.Open(data.Name); dynamic root = asset.RootObject; var meshes = Regex.Matches(text, @"[a-z0-9_/\-]{8,}_mesh(?=\0)").Cast<Match>().Where(m => m.Value.Contains("/")).ToList(); int hidden = 0, kept = 0; var rows = new List<(int at, object density, string path, float to)>();
+        for (int l = 0; l < root.TerrainLayers.Count; l++)
+        {
+            if ((plan.Set >> l & 1) == 0) continue; dynamic layer = root.TerrainLayers[l].Internal; if (layer == null || !Game.Has(layer, "MeshScatteringTypes")) continue;
+            foreach (var pointer in layer.MeshScatteringTypes)
+            {
+                dynamic type = pointer.Internal; if (type == null) return; int id = (int)type.Identifier; dynamic density = type.Density; float low = density.Low; if (low != (float)density.Medium || low != (float)density.High || low != (float)density.Ultra) return;
+                // In the other file: the name of the model, some settings, then its number and the four amounts.
+                var found = new List<(int at, string name)>(); foreach (var m in meshes) for (int at = m.Index + m.Length; at < m.Index + m.Length + 64 && at + 20 <= d.Length; at++) if (BitConverter.ToInt32(d, at) == id && Enumerable.Range(1, 4).All(k => BitConverter.ToSingle(d, at + 4 * k) == low)) found.Add((at + 4, m.Value));
+                if (found.Count != 1) { c.Note("the small plants stay as they are, because their list is not the known one"); return; }
+                bool good = found[0].name.Contains("grass"); if (good) kept++; else hidden++; if (!good || grass != null) rows.Add((found[0].at, type, c.IndexOf(asset, (object)type) + ".Density", good ? grass.Value : none));
+            }
+        }
+        foreach (var (at, o, path, to) in rows)
+        {
+            for (int k = 0; k < 4; k++) BitConverter.GetBytes(to).CopyTo(d, at + 4 * k); dynamic type = o; dynamic density = type.Density; density.Low = to; density.Medium = to; density.High = to; density.Ultra = to; type.Density = density; c.Allow(data.Name, path);
+        }
+        if (rows.Count > 0) c.Res(res.Name, d); if (kept + hidden > 0) c.Note($"{kept} kind{(kept == 1 ? "" : "s")} of grass on the ground, {hidden} other plant{(hidden == 1 ? "" : "s")} hidden");
+    }
 
     // The game paints the ground near the camera into one big picture, piece by piece, and the map says how big it is: 4096 on most maps, 2048 on ten.
     // On empty land nothing hides the ground, so more pieces may be seen at once than fit into the small one.
@@ -68,8 +116,9 @@ sealed class GroundFeature : Feature
     }
 
     // New land keeps only uniform clean paint and soft colours: rock, dry rivers and grid boundaries belong to the old land.
-    static byte[] Repaint(ExportContext c, string name, HeightTree tree, GroundChange change)
+    static byte[] Repaint(ExportContext c, string name, HeightTree tree, GroundChange change, JObject wanted)
     {
+        if (Painted(c, wanted)) return Paint(c, name, tree, wanted);
         GroundPaint paint;
         try { paint = new GroundPaint(tree.d, tree.End); } catch (Exception e) when (!(e is OutOfMemoryException)) { c.Note("the ground keeps its old paint: " + e.Message); return tree.d; }
         var land = new NewLand(change);

@@ -65,7 +65,7 @@ sealed class GroundCover
         return any;
     }
 
-    public void MoveWater(float by) { foreach (var p in Water.Where(p => p.triangles > 0)) { for (int k = 0; k < p.count; k++) { int v = p.vertices + k * p.stride + 4; Put(v, F(v) + by); } Heights(p, F(p.box + 4) + by, F(p.box + 16) + by); } }
+    public void MoveWater(float by, Func<Piece, bool> which = null) { foreach (var p in Water.Where(p => p.triangles > 0 && (which == null || which(p)))) { for (int k = 0; k < p.count; k++) { int v = p.vertices + k * p.stride + 4; Put(v, F(v) + by); } Heights(p, F(p.box + 4) + by, F(p.box + 16) + by); } }
 
     // Hides old tracks, paths and blast streaks below the ground on bare planets.
     public bool HideOld()

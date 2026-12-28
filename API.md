@@ -40,7 +40,7 @@ Answers are JSON on the output. Progress and errors go to the error output, and 
 - Water and lights that belong to an object go along with it. `"family": false` changes one object alone.
 - Files are full paths on this computer. They are copied into the project.
 
-`guide` always lists the present commands. In short: `find`, `models`, `move`, `turn`, `size`, `copy`, `scatter`, `remove`, `restore` for objects; `height`, `shape`, `new land`, `original ground`, `water` for the ground; `target` for where the mod goes; `light`, `sky`; `song`, `track`; `planet`; `textures`, `texture`; `add model`, `place`, `model`; `library`, `place asset` for objects from other maps; `title`, `original`.
+`guide` always lists the present commands. In short: `find`, `models`, `move`, `turn`, `size`, `copy`, `scatter`, `remove`, `restore` for objects; `height`, `shape`, `new land`, `heights`, `paint`, `original ground`, `water` for the ground; `target` for where the mod goes; `light`, `sky`; `song`, `track`; `planet`; `textures`, `texture`; `add model`, `place`, `model`; `library`, `place asset` for objects from other maps; `title`, `original`.
 
 ## New planets
 
@@ -58,6 +58,27 @@ Answers are JSON on the output. Progress and errors go to the error output, and 
 - `menus` puts the planet into Arcade and Instant Action. Set it to `false` to play together with big mods that change the menus too.
 - `cover` is a JPG of 1920 x 1080 for Kyber's server list. Without one, `export?prepare` and the command line take a picture of the map.
 - A planet keeps its id when you rename it, so a new version of the mod stays the same planet.
+
+## Land from another program
+
+`heights` takes the ground from a file: float32, little-endian, row by row from low z to high z, 1 metre apart. NaN leaves the ground as it is.
+
+`paint` puts two layers, such as snow and rock, over the grass of a planet from empty land. So far only Kashyyyk is known to work. The file, little-endian:
+
+- `HFPT`, then int32 version (1) and int32 number of rasters, the finest first.
+- Each raster: float32 `x`, `z`, `step` in metres, int32 `width`, `height`, `channels` (2), then the strengths, 0 to 255, both channels of a point next to each other. The first layer covers the second.
+
+Give the layers their looks with `texture`: on Kashyyyk the base is `T_KashyyykBase_Grass_01`, the first layer `T_KashyyykBase_Sand_Waves_01` and the second `T_Naboo_CliffDistance_02_C`.
+
+```json
+[
+  { "do": "heights", "file": "C:\\Land\\valley.f32", "x": 0, "z": -500, "wide": 1024, "long": 1024 },
+  { "do": "paint", "file": "C:\\Land\\snow.bin" },
+  { "do": "add model", "files": "C:\\Land\\mountain.glb", "name": "Mountain", "collision": "none", "backdrop": true, "at": [-1700, 60, 750], "as": "peak" }
+]
+```
+
+`"backdrop": true` is for scenery far away: the model keeps its detail up to 1 km and stays visible beyond.
 
 ## A good way to work
 
