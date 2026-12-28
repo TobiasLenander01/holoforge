@@ -9,9 +9,10 @@ A map editor for **STAR WARS Battlefront II (2017)**. Create a new planet from s
 - **Library:** about 12,000 objects from every map of the game, with search, categories and pictures.
 - **Your own models:** bring in GLB or OBJ files.
 - **Terrain and water:** raise, lower, smooth and flatten the ground. Objects and spawn points move with it.
+- **Boundary:** see and drag the outlines where players are told to return to the battle, for every mode, team and stage.
 - **Textures, sky and light:** replace pictures, change colours, use your own sky.
 - **Music:** listen to, replace or silence every track of a map.
-- **Planet:** your own planet in the menu and on the loading screen.
+- **Planet:** your own planet in the menu and on the loading screen, with your own name and description.
 - **Works without clicking too:** programs and AI assistants can do all of this through [commands](API.md).
 
 Holoforge only reads the game folder and never changes it. A mod changes the game only while it is switched on.

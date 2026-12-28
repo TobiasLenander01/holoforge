@@ -40,7 +40,7 @@ Answers are JSON on the output. Progress and errors go to the error output, and 
 - Water and lights that belong to an object go along with it. `"family": false` changes one object alone.
 - Files are full paths on this computer. They are copied into the project.
 
-`guide` always lists the present commands. In short: `find`, `models`, `move`, `turn`, `size`, `copy`, `scatter`, `remove`, `restore` for objects; `height`, `shape`, `new land`, `heights`, `paint`, `original ground`, `water` for the ground; `target` for where the mod goes; `light`, `sky`; `song`, `track`; `planet`; `textures`, `texture`; `add model`, `place`, `model`; `library`, `place asset` for objects from other maps; `title`, `original`.
+`guide` always lists the present commands. In short: `find`, `models`, `move`, `turn`, `size`, `copy`, `scatter`, `remove`, `restore` for objects; `height`, `shape`, `new land`, `heights`, `paint`, `original ground`, `water` for the ground; `boundary` for how far players may go; `target` for where the mod goes; `light`, `sky`; `song`, `track`; `planet`; `textures`, `texture`; `add model`, `place`, `model`; `library`, `place asset` for objects from other maps; `title`, `original`.
 
 ## New planets
 
@@ -56,8 +56,27 @@ Answers are JSON on the output. Progress and errors go to the error output, and 
 - `guide` lists the kinds of land with their limits (`lands`) and the game modes (`modes`). `describe` shows which modes this map can offer (`play`).
 - `target` chooses where the mod goes: `planet` for a planet of its own, or `replace` with the name of a map (`"original"` for the one the project is based on). It is remembered.
 - `menus` puts the planet into Arcade and Instant Action. Set it to `false` to play together with big mods that change the menus too.
+- `description` is the text on the loading screen and in the menus, up to 330 letters, the same for every mode. Without it, a planet from empty land gets a plain sentence with its name.
+- `places` names the command posts (`A` to `H`), the whole area (`area`) and the planet (`planet`). The planet's name is the small line above the name of the map while it loads. Without it, a planet from empty land uses its own name there.
 - `cover` is a JPG of 1920 x 1080 for Kyber's server list. Without one, `export?prepare` and the command line take a picture of the map.
 - A planet keeps its id when you rename it, so a new version of the mod stays the same planet.
+
+## Boundary
+
+`boundary` shows or changes the outlines that players may not leave without "Return to the battle". Computer players ignore them. Every mode has one outline for each team and stage.
+
+```json
+[
+  { "do": "boundary" },
+  { "do": "boundary", "mode": "Mode9", "whole": true },
+  { "do": "boundary", "mode": "Mode1", "points": [[500, -420], [1230, -420], [1230, -60], [500, -60]] },
+  { "do": "boundary", "mode": "Mode1", "wider": 25 }
+]
+```
+
+- `whole` gives all stages and both teams one outline that holds all of theirs. `points` sets the corners yourself, 3 to 200 of them. `wider` moves the present outline out, or in when below zero.
+- The answer lists every outline, and in `outside` how many starting places and posts it leaves out.
+- `original` with `"what": "boundary"` puts everything back.
 
 ## Land from another program
 

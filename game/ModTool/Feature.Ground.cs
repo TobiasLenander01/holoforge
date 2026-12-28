@@ -155,10 +155,10 @@ sealed class GroundFeature : Feature
     }
 
     // Where play happens, so the editor can warn or help: [x, y, z, kind], kind 0 = players start here, 1 = command post or goal, 2 = vehicles start here.
-    public static List<double[]> Spots(ImportContext c)
+    public static List<double[]> Spots(ImportContext c, Func<LayerInfo, bool> which = null)
     {
         var all = new List<double[]>(); var seen = new Dictionary<(int, int, int, int), List<double[]>>();
-        foreach (var layer in c.scene.layers.GroupBy(l => l.file).Select(g => g.First()))
+        foreach (var layer in c.scene.layers.Where(which ?? (l => true)).GroupBy(l => l.file).Select(g => g.First()))
         {
             var world = new Mat(layer.matrix); foreach (object o in Game.Load(layer.file).Objects)
             {

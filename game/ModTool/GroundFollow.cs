@@ -116,6 +116,8 @@ sealed class GroundFollow
         inside = new Regex("indoor|int[eh]rior|god_?ray|steam|smoke|fire|drips|incense|cavern|brokenequipment|electricit", RegexOptions.IgnoreCase), away = new Regex("far|beyon|_bg_", RegexOptions.IgnoreCase), burning = new Regex("wreck|smoke_?(stack|pillar)|burn|fire_?smoke|smoke_?rising", RegexOptions.IgnoreCase), darkVe = new Regex("No_?Sun|Sun_?OFF|Interior|Basement|Underwater", RegexOptions.IgnoreCase); // "interior" is misspelled in some names
     // What shows the old place in every layer, also in those of one game mode: the people who live there, and their boats. Things that blow up go with the vehicles that stood there; the battle in the sky belongs to the modes and stays.
     static readonly Regex locals = new Regex("wookie|catamaran|gungan|ewok|villager|civilian", RegexOptions.IgnoreCase), blast = new Regex("destruct|explo", RegexOptions.IgnoreCase), wreck = new Regex("wreck|burn|smoke|_fire_|damage_?decal|damaged_decal", RegexOptions.IgnoreCase);
+    // Leaves that fall from trees. The effect knows from a picture of the whole old map where its trees stood, so on empty land they hang in the open sky, and moving it changes nothing. The game itself switches such effects off with "Excluded" (Naboo).
+    static readonly Regex leaves = new Regex("^FX_(Leafs_|Amb_\\w*Leaves)", RegexOptions.IgnoreCase);
     const double Under = 500; bool shared; string group;
     static string EffectOf(object o, string type) => type == "EffectReferenceObjectData" ? NameOf(o) : type == "WSVFXEntityData" ? ((EbxAssetEntry)Game.Target(((dynamic)o).Effect))?.Name.Split('/').Last() ?? "" : "";
     bool Left(object o, string type)
@@ -124,7 +126,7 @@ sealed class GroundFollow
         // The fires on a wreck go with the wreck. In a mode that keeps it they stay.
         if (type != "EffectReferenceObjectData" && type != "SpatialPrefabReferenceObjectData" || !wreck.IsMatch(NameOf(o))) return false; var at = Mat.From(((dynamic)o).BlueprintTransform).Then(world); return foot.Gone(at.V[9], at.V[10], at.V[11], group);
     }
-    bool Old(object o, string type) => Left(o, type) || shared && !Kills(o) && (type == "OBBCollisionEntityData" || type == "SphereCollisionEntityData" || type.StartsWith("Occluder") || type == "SimpleVolumetricsEntityData" || Regex.IsMatch(type, "^Pbr(Sphere|Spot|Rectangular|Tube)LightEntityData$") || type == "VisualEnvironmentReferenceObjectData" && darkVe.IsMatch(NameOf(o)) || type == "EffectReferenceObjectData" && (burning.IsMatch(NameOf(o)) || inside.IsMatch(NameOf(o)) && !away.IsMatch(NameOf(o))));
+    bool Old(object o, string type) => Left(o, type) || shared && !Kills(o) && (type == "OBBCollisionEntityData" || type == "SphereCollisionEntityData" || type.StartsWith("Occluder") || type == "SimpleVolumetricsEntityData" || Regex.IsMatch(type, "^Pbr(Sphere|Spot|Rectangular|Tube)LightEntityData$") || type == "VisualEnvironmentReferenceObjectData" && darkVe.IsMatch(NameOf(o)) || type == "EffectReferenceObjectData" && (leaves.IsMatch(NameOf(o)) || burning.IsMatch(NameOf(o)) || inside.IsMatch(NameOf(o)) && !away.IsMatch(NameOf(o))));
 
     public GroundFollow(ExportContext c, Footing foot) { this.c = c; this.foot = foot; }
 
@@ -172,6 +174,7 @@ sealed class GroundFollow
             dynamic mine = Mine(i); if (!(bool)mine.Excluded) { mine.Excluded = true; Done(i, "Excluded"); }
             return;
         }
+        if (o.GetType().Name == "EffectReferenceObjectData" && leaves.IsMatch(NameOf(o))) { dynamic mine = Mine(i); if (!(bool)mine.Excluded) { mine.Excluded = true; Done(i, "Excluded"); } return; }
         if (o.GetType().Name.StartsWith("Occluder") && Game.Has(o, "Visible"))
         {
             dynamic mine = Mine(i); if ((bool)mine.Visible) { mine.Visible = false; Done(i, "Visible"); }

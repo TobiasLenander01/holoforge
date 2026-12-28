@@ -11,7 +11,7 @@ let ground = null, dirty = false, stroke = null, over = null, waters = null, lan
 const can = (ed) => ed.scene('ground')?.change;
 
 // Where the mouse points on the ground, through objects.
-function under(ed, x, y) {
+export function under(ed, x, y) {
   const { o, d } = ed.ray(x, y), above = (t) => { const h = ed.renderer.groundAt(o[0] + d[0] * t, o[2] + d[2] * t); return h == null ? null : o[1] + d[1] * t - h; }; let a = 0, was = above(0);
   for (let t = 1; t < 5000; t += Math.max(0.5, t * 0.012)) { const now = above(t); if (now != null && was != null && was > 0 && now <= 0) { let lo = a, hi = t; for (let k = 0; k < 18; k++) { const m = (lo + hi) / 2, h = above(m); if (h == null || h > 0) lo = m; else hi = m; } return { x: o[0] + d[0] * hi, z: o[2] + d[2] * hi }; } a = t; was = now; }
   return null;

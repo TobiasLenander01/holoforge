@@ -3,6 +3,7 @@ import { el, button, section, slider, check, colour, muted, group, pickFile, toa
 import { PlanetPreview, portraitPng, recordPlanetMovie, kindOf } from '/shared/planetvideo.js';
 import { checkMovie } from '/shared/webm.js';
 import { toHex, fromHex, strengthOf } from '../colour.js';
+import { newPlanet, cleanName, plainAbout, NAME_MAX, ABOUT_MAX } from '/shared/target.js';
 
 const LOOKS = { map: { turn: 0, tilt: 0, shade: 1 }, picture: { turn: 0, tilt: 0, shade: 0 } };
 let canvas = null, preview = null, image = null, bin = null, view = 'menu', shown = '';
@@ -26,6 +27,14 @@ const apply = async (ed, change, label) => { const d = get(ed), source = { ...d.
 async function choose(ed) {
   const f = await pickFile('.png,.jpg,.jpeg'); if (!f) return; image = await bitmap(f); const kind = kindOf(image.width, image.height), file = await ed.upload(f, f.name); await apply(ed, { file, kind, ...LOOKS[kind] }, 'Planet picture'); ed.drawPanel(true);
 }
+// What the game shows in words: the map's name, the planet it is on, and the description.
+function names(ed) {
+  const now = ed.S.project.target; if (now?.kind !== 'new') return section('Name and description', 'planet', [muted('This project takes the place of a map of the game, so it keeps the names of that map. To give it your own, choose "A planet of its own" when you export the mod.')], { open: false });
+  const set = (change) => { ed.setTarget(newPlanet(change, { play: ed.S.project.target.modes, old: ed.S.project.target })); ed.drawPanel(true); }, bare = Boolean(ed.S.project.base);
+  const line = (label, value, placeholder, title, done) => { const i = el('input', { type: 'text', maxLength: NAME_MAX, value, placeholder, spellcheck: false, onchange: () => done(cleanName(i.value)) }); return el('label', { className: 'pick', title }, el('span', { textContent: label }), i); };
+  const about = el('textarea', { rows: 4, maxLength: ABOUT_MAX, value: now.about ?? '', placeholder: bare ? plainAbout(now) : 'The description of the map it started as', onchange: () => set({ about: about.value }) });
+  return section('Name and description', 'planet', [line('Name in the game', now.name, '', 'Shown in the menus and on the loading screen', (v) => set(v ? { name: v } : {})), line('Planet it is on', now.places?.planet ?? '', bare ? now.name : ed.scene('planet')?.name ?? '', 'The small line above the name while the map loads', (v) => set({ places: { planet: v || null } })), el('label', { className: 'pick', title: 'Shown on the loading screen and in the menus' }, el('span', { textContent: 'Description' }), about)]);
+}
 async function ownMovie(ed) { const f = await pickFile('.webm'); if (!f) return; const bytes = new Uint8Array(await f.arrayBuffer()), wrong = checkMovie(bytes); if (wrong) throw new Error(wrong); put(ed, { movie: await ed.upload(f, f.name), movieOf: 'own', loading: true }, 'Loading screen movie'); }
 
 export default {
@@ -43,8 +52,9 @@ export default {
   draw(ed) {
     const s = ed.scene('planet'), d = get(ed), src = d.source, air = { ...s.atmosphere, ...d.atmosphere }, tint = d.tint ?? s.tint ?? [1, 1, 1], others = s.maps.length - 1, colours = (next, merge) => put(ed, next, 'Planet colour', { merge, redraw: false });
     const turn = (key, label, min, max, show = (v) => `${v}°`, step = 1) => slider(label, src[key], { min, max, step, show, onDone: guard((v) => apply(ed, { [key]: v }, label)) });
-    return [el('header', {}, el('h2', { textContent: `Planet ${s.name}` }), muted(`Shown in the menu and on the loading screen.${others > 0 ? ` ${others} other map${others > 1 ? 's' : ''} of this planet ${others > 1 ? 'show' : 'shows'} it too.` : ''}`)),
+    return [el('header', {}, el('h2', { textContent: `Planet ${ed.S.project.target?.kind === 'new' ? ed.S.project.target.places?.planet ?? (ed.S.project.base ? ed.S.project.target.name : s.name) : s.name}` }), muted(`Shown in the menu and on the loading screen.${others > 0 ? ` ${others} other map${others > 1 ? 's' : ''} of this planet ${others > 1 ? 'show' : 'shows'} it too.` : ''}`)),
       el('div', { className: 'body planet-box' }, canvas, src && group(...[['menu', 'Menu'], ['loading', 'Loading screen']].map(([k, n]) => button(n, () => { view = k; size(ed); ed.drawPanel(true); }, { cls: view === k ? 'on' : '' })))),
+      names(ed),
       s.texture && section('Picture', 'texture', [src ? el('p', { className: 'strong', textContent: src.file }) : muted('Use a picture of a planet, or a flat surface map that is twice as wide as high. PNG or JPG.'),
         group(button(src ? 'Another picture…' : 'Choose a picture…', guard(() => choose(ed)), { ico: 'upload', cls: src ? '' : 'primary' }), src && button('Original', () => { put(ed, { source: undefined, texture: undefined, tint: undefined, movie: d.movieOf === 'own' ? d.movie : undefined, movieOf: d.movieOf === 'own' ? 'own' : undefined, loading: d.movieOf === 'own' ? true : undefined, view: undefined }, 'Original planet'); }, { ico: 'reset' })),
         src && el('label', { className: 'pick' }, el('span', { textContent: 'The picture is' }), el('select', { onchange: guard((e) => apply(ed, { kind: e.target.value, ...LOOKS[e.target.value] }, 'Kind of picture')) }, [['map', 'a flat surface map'], ['picture', 'a finished planet']].map(([v, t]) => el('option', { value: v, textContent: t, selected: v === src.kind })))),

@@ -54,8 +54,8 @@ sealed partial class NewMaps
 
             var info = ModelAssets.Copy(from, file); dynamic r = info.RootObject; r.Key = Text(r.Key, key); r.LevelId = Text(r.LevelId, m.Map.path); ((dynamic)((PointerRef)r.LevelName).Internal).StringHash = (int)text;
             if (((PointerRef)r.LevelAurebesh).Type == PointerRefType.Internal) { dynamic a = ((PointerRef)r.LevelAurebesh).Internal; a.String = Text(a.String, shown); }
-            if (!string.IsNullOrWhiteSpace(m.Map.about) && ((PointerRef)r.LevelDescription).Type == PointerRefType.Internal) { uint about = TextId(id + "_ABOUT"); texts.Add(about, m.Map.about.Trim()); ((dynamic)((PointerRef)r.LevelDescription).Internal).StringHash = (int)about; }
-            Add(file, info, from.Bundles.ToArray()); m.Info = info;
+            if (!string.IsNullOrWhiteSpace(m.Map.about)) { uint about = TextId(id + "_ABOUT"); texts.Add(about, m.Map.about.Trim()); foreach (dynamic word in Stories(info)) word.StringHash = (int)about; }
+            Planet(m, r, id, shown); Add(file, info, from.Bundles.ToArray()); m.Info = info;
             var pointer = new PointerRef(new EbxImportReference { FileGuid = info.FileGuid, ClassGuid = info.RootInstanceGuid });
 
             // A new place goes at the end. One that takes the place of another map stands exactly where that one stood.
@@ -83,6 +83,26 @@ sealed partial class NewMaps
 
     // ---- Names ----
 
+    // The descriptions of a map: one for all, and often another one for each game mode, which is what the loading screen shows.
+    static List<object> Stories(EbxAsset info)
+    {
+        dynamic r = info.RootObject; var all = new List<PointerRef> { (PointerRef)r.LevelDescription }; foreach (dynamic x in r.LevelDescriptionOverrides) all.Add((PointerRef)x.LevelDescription);
+        return all.Where(p => p.Type != PointerRefType.Null).Select(p => p.Type == PointerRefType.Internal && p.Internal.GetType().Name == "LocalizedStringId" ? p.Internal : throw new Exception("The description of this map can't be changed.")).ToList();
+    }
+
+    // While a map loads, the game shows the name of its planet above its own. A planet is a small file that the map's entry in the menus points to; it holds a name and a number, and other parts of the game know the planet by that number.
+    void Planet(Made m, dynamic info, string id, string shown)
+    {
+        string name = null; m.Map.places?.TryGetValue("planet", out name); if (name == null && m.Map.scratch && m.Map.instead == null) name = m.Map.name; if (name == null) return; if (string.IsNullOrWhiteSpace(name) || name.Length > 40) throw new Exception("The name of the planet needs 1 to 40 letters.");
+        var from = (EbxAssetEntry)Game.Target((PointerRef)info.Planet) ?? throw new Exception("This map has no planet, so it can't get a name."); string file = "Custom/UI/Data/GameModes/Planets/" + KeyOf(m.Map.path); name = name.Trim().ToUpper();
+        var world = ModelAssets.Copy(from, file); uint text = TextId(id + "_PLANET"); texts.Add(text, name); ((dynamic)((PointerRef)((dynamic)world.RootObject).PlanetName).Internal).StringHash = (int)text; Add(file, world, from.Bundles.ToArray()); m.World = world;
+        info.Planet = new PointerRef(new EbxImportReference { FileGuid = world.FileGuid, ClassGuid = world.RootInstanceGuid });
+        // The line below it needs no second mention of the planet: "ALDERAAN" and "THAWING FOREST". The menus keep the full name.
+        string area = null; m.Map.places?.TryGetValue("area", out area); string rest = shown.StartsWith(name + " ") ? shown.Substring(name.Length + 1).Trim(' ', '-', ':', ',') : shown == name && !string.IsNullOrWhiteSpace(area) ? area.Trim().ToUpper() : null; if (string.IsNullOrEmpty(rest)) return;
+        uint line = TextId(id + "_LINE"); texts.Add(line, rest); ((dynamic)((PointerRef)info.LevelName).Internal).StringHash = (int)line; if (((PointerRef)info.LevelAurebesh).Type == PointerRefType.Internal) { dynamic a = ((PointerRef)info.LevelAurebesh).Internal; a.String = Text(a.String, rest); }
+    }
+
+
     // What the game shows for a command post and for the place where the battle is. A name in the level is the id of a text: "..._OBJECTIVE_KASHYYYK_A", "..._LEVELS_KACHIRO_BEACH". The names of ships are left as they are.
     static readonly Regex post = new Regex("_OBJECTIVE_(?:[A-Z0-9_]+_)?([A-H])$"), area = new Regex("^ID_PLAY_SCR_LEVELS_"), ship = new Regex("DREADNOUGHT|DREADNAUGHT|VENATOR|CRUISER|DESTROYER|FRIGATE|SHIP");
     const string Area = "area";
@@ -90,7 +110,7 @@ sealed partial class NewMaps
     // Gives those places names of their own. Only the level's own files change, so the original map keeps its names.
     void NamePlaces(Scene scene, Map map, Edited edited)
     {
-        var bad = map.places.FirstOrDefault(p => !Regex.IsMatch(p.Key, "^([A-H]|area)$") || string.IsNullOrWhiteSpace(p.Value) || p.Value.Length > 40); if (bad.Key != null) throw new Exception($"The name for \"{bad.Key}\" can't be used. Names are for the command posts A to H and for \"area\", with 1 to 40 letters.");
+        var bad = map.places.FirstOrDefault(p => !Regex.IsMatch(p.Key, "^([A-H]|area|planet)$") || string.IsNullOrWhiteSpace(p.Value) || p.Value.Length > 40); if (bad.Key != null) throw new Exception($"The name for \"{bad.Key}\" can't be used. Names are for the command posts A to H, for \"area\" and for \"planet\", with 1 to 40 letters.");
         var found = new Dictionary<string, List<(string file, int i, string id)>>(); foreach (string file in scene.layers.Select(l => l.file).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             int i = -1; foreach (object o in Game.Load(file).Objects)
@@ -100,7 +120,7 @@ sealed partial class NewMaps
             }
         }
         var letters = found.Keys.Where(k => k != Area).OrderBy(k => k).ToList(); string from = KeyOf(map.from);
-        foreach (var p in map.places)
+        foreach (var p in map.places.Where(p => p.Key != "planet"))
         {
             if (!found.TryGetValue(p.Key, out var spots)) throw new Exception(p.Key == Area ? $"The name of the area was not found on {from}, so it can't get another one. Leave out \"area\"." : letters.Count == 0 ? $"The command posts of {from} were not found, so they can't get other names." : $"{from} has no command post {p.Key}. It has {string.Join(", ", letters)}.");
             var ids = spots.Select(s => s.id).Distinct().ToList(); if (ids.Count > 1) throw new Exception((p.Key == Area ? "The area" : "Command post " + p.Key) + $" of {from} has more than one name in the game ({string.Join(", ", ids)}), so it can't get another one.");
@@ -152,6 +172,8 @@ sealed partial class NewMaps
         {
             dynamic r = m.Info.RootObject; string key = KeyOf(m.Map.path); if ((string)r.LevelId != m.Map.path || (string)r.Key != key) throw Crash("the menus would start another map"); if (!texts.ContainsKey((uint)(int)((dynamic)((PointerRef)r.LevelName).Internal).StringHash)) throw Crash("it has no name in the menus");
             var home = new HashSet<int>(In(Am.GetEbxEntry(m.Info.FileGuid))); if (!home.SetEquals(m.InfoFrom.Bundles)) throw Crash("the menus would not load it");
+            var planet = (EbxAssetEntry)Game.Target((PointerRef)r.Planet); if (planet == null || !home.IsSubsetOf(In(planet))) throw Crash("its planet would not load"); dynamic world = Am.GetEbx(planet).RootObject; uint word = (uint)(int)((dynamic)((PointerRef)world.PlanetName).Internal).StringHash; if ((m.World != null) != texts.ContainsKey(word)) throw Crash("its planet has no name");
+            if (!string.IsNullOrWhiteSpace(m.Map.about) && Stories(m.Info).Any(s => !texts.TryGetValue((uint)(int)((dynamic)s).StringHash, out var said) || said != m.Map.about.Trim())) throw Crash("it still has the description of another map");
             bool Has(object list, Guid file) => ((List<PointerRef>)list).Any(p => To(p, file));
             foreach (var e in Am.EnumerateEbx("GameModeInformationAsset")) { object l = ((dynamic)Am.GetEbx(e).RootObject).Levels, old = ((dynamic)Am.GetEbx(e, true).RootObject).Levels; bool offers = Offers(e, ((List<PointerRef>)old).Select(p => p.External.FileGuid).ToList(), m); if (Has(l, m.Info.FileGuid) != offers || !Has(l, m.InfoFrom.Guid) && Has(old, m.InfoFrom.Guid) && !made.Any(x => x.Place == m.InfoFrom) || offers && m.Place != null && Has(l, m.Place.Guid)) throw Crash("a game mode does not offer it"); }
             foreach (var c in Choices)

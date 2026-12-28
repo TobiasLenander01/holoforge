@@ -158,7 +158,7 @@ const current = () => tools.find((t) => t.key === S.tool);
 function useTool(key) { const next = tools.find((t) => t.key === key && (!t.available || t.available(ed))) ?? tools[0]; if (S.tool !== next.key) current()?.leave?.(ed); S.tool = next.key; next.enter?.(ed); if (S.project) steps(); drawRail(); drawPanel(true); drawBar(); paint(); $('panel').scrollTop = 0; }
 function drawRail() { $('rail').replaceChildren(...tools.filter((t) => !t.available || t.available(ed)).map((t) => el('button', { className: t.key === S.tool ? 'on' : '', onclick: () => useTool(t.key) }, icon(t.ico), el('span', { textContent: t.label })))); }
 function drawPanel(force = false) {
-  const p = $('panel'), a = document.activeElement; if (!S.project || ed.hold || (force !== true && p.contains(a) && (a.type === 'number' || a.type === 'range' || a.type === 'color' || a.type === 'search'))) return;
+  const p = $('panel'), a = document.activeElement; if (!S.project || ed.hold || (force !== true && p.contains(a) && (a.type === 'number' || a.type === 'range' || a.type === 'color' || a.type === 'search' || a.type === 'text' || a.type === 'textarea'))) return;
   const top = p.scrollTop; p.replaceChildren(...[current().draw(ed)].flat().filter(Boolean)); p.scrollTop = top;
 }
 function drawBar() {
@@ -190,7 +190,7 @@ function help() {
 async function sameBytes(answer, blob) { const [a, b] = await Promise.all([answer.arrayBuffer(), new Response(blob).arrayBuffer()]), x = new Uint8Array(a), y = new Uint8Array(b); return x.length === y.length && x.every((v, i) => v === y[i]); }
 
 // What the tools may use.
-export const ed = {
+export const ed = { setTarget: (t) => setTarget(t),
   hold: false, S, get renderer() { return renderer; }, paint, change, transform, spin, resize, reset, lift, remove, copy, putBack, drop, select, lookAt, family, pivot, rebuild, touched, useTool, hasTool: (key) => { const t = tools.find((x) => x.key === key); return Boolean(t && (!t.available || t.available(ed))); }, drawPanel,
   count, row, itemOf, modelOf, matrixOf, baseOf, nameOf, pretty, layerOf, locked, canCopy, isExtra: (n) => EXTRA.test(n),
   scene: (key) => S.scene?.features?.[key] ?? null, get: (key) => S.project.features[key],
@@ -206,7 +206,7 @@ export const ed = {
   fileUrl: (file) => `/api/projects/${S.id}/files/${encodeURIComponent(file)}`,
   extra: (tool, names, title = null, note = '') => runJob(title, note, () => api(`/maps/${S.map}/extra/${tool}`, { method: 'POST', body: JSON.stringify({ names }) })),
   mapFile: (f) => api(`/maps/${S.map}/files/${f}`, { raw: true }).then((r) => r.arrayBuffer()),
-  pick: (x, y) => renderer.pick(S.camera, x, y, S.layers), ray: (x, y) => renderer.ray(S.camera, x, y),
+  pick: (x, y) => renderer.pick(S.camera, x, y, S.layers), screen: (p) => toScreen(renderer.matrices(S.camera).vp, canvas.clientWidth, canvas.clientHeight, p), ray: (x, y) => renderer.ray(S.camera, x, y),
 };
 
 // ---------- mouse and keys ----------
@@ -242,6 +242,7 @@ $('stage').addEventListener('wheel', (e) => { e.preventDefault(); if (!S.scene) 
 const typing = () => { const a = document.activeElement; return /^(INPUT|TEXTAREA|SELECT)$/.test(a?.tagName) && !['checkbox', 'range', 'color'].includes(a.type); };
 window.addEventListener('keydown', (e) => {
   if ($('dialog').open || !S.scene || typing()) return; const ctrl = e.ctrlKey || e.metaKey, act = (fn) => { e.preventDefault(); fn(); };
+  if (!ctrl && current()?.pressed?.(ed, e.code)) return e.preventDefault();
   if (ctrl) { if (e.code === 'KeyZ') act(() => step(e.shiftKey ? 'redo' : 'undo')); else if (e.code === 'KeyY') act(() => step('redo')); else if (e.code === 'KeyD') act(copy); else if (e.code === 'KeyS') act(guard(() => save())); return; }
   if (/^(Key[WASDQE]|Shift(Left|Right))$/.test(e.code)) { S.keys.add(e.code); return; } if (document.activeElement?.type === 'range' && /^(Arrow|Page)/.test(e.code)) return;
   const nudge = (r, f) => { const s = Math.round(S.camera.yaw / (Math.PI / 2)) * (Math.PI / 2), a = M.right(s), b = M.forward(s, 0), k = e.shiftKey ? 1 : 0.1; transform('Nudge', (m) => moved(m, (a[0] * r + b[0] * f) * k, 0, (a[2] * r + b[2] * f) * k), 'nudge'); }, turn = (deg) => { const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a); if (S.selected.size) spin([c, 0, -s, 0, 1, 0, s, 0, c]); }, mode = (m) => () => { S.mode = m; drawBar(); paint(); };
@@ -258,7 +259,7 @@ function frame(now) {
   if (go || side || up) { const f = M.forward(c.yaw, c.pitch), r = M.right(c.yaw), v = ((on('ShiftLeft') || on('ShiftRight') ? 120 : 28) * dt) / Math.max(1, Math.hypot(go, side)); for (let i = 0; i < 3; i++) c.pos[i] = Math.max(-12000, Math.min(12000, c.pos[i] + (f[i] * go + r[i] * side) * v)); c.pos[1] += up * v; paint(); }
   current()?.frame?.(ed, dt); const now2 = `${canvas.clientWidth}x${canvas.clientHeight}@${devicePixelRatio}`; if (!stale && now2 === size) return;
   try {
-    stale = false; size = now2; const mark = current()?.faint ? 2 : 1; renderer.draw(c, S.layers, (id) => (S.selected.has(id) ? mark : 0)); failures = 0; gizmo.draw(current()?.handles && !drag?.on && ![...S.selected].some(locked) ? pivot() : null, S.mode);
+    stale = false; size = now2; const mark = current()?.faint ? 2 : 1; renderer.draw(c, S.layers, (id) => (S.selected.has(id) ? mark : 0)); failures = 0; gizmo.draw(current()?.handles && !drag?.on && ![...S.selected].some(locked) ? pivot() : null, S.mode); current()?.overlay?.(ed, $('gizmo'));
     $('st-pos').textContent = `X ${c.pos[0].toFixed(0)}  Y ${c.pos[1].toFixed(0)}  Z ${c.pos[2].toFixed(0)}`; $('st-count').textContent = `${(count() + S.project.copies).toLocaleString('en')} objects`;
   } catch (e) { stale = true; if (failures++ === 0) console.error(e); if (failures === 30) banner('The 3D view has a problem. Your changes are saved. Reload this page to continue.'); }
 }
@@ -272,7 +273,7 @@ async function work() {
     if (t.kind === 'prepare') { await prepare(() => {}); const p = S.project.target; if (p?.kind === 'new' && !p.cover) setTarget({ ...p, cover: await putCover(ed, await cover()) }); await save(); if (S.dirty) throw new Error('The finished pictures could not be saved.'); return await send('done', 'ok'); }
     // The camera stands at "from" and looks at "to", or goes to an object.
     if (t.object !== undefined) lookAt(t.object); if (t.from) S.camera.pos = t.from.slice(); if (t.to) { const d = t.to.map((v, i) => v - S.camera.pos[i]), l = Math.hypot(...d) || 1; S.camera.yaw = Math.atan2(d[0], d[2]); S.camera.pitch = Math.asin(d[1] / l); }
-    if (t.select) S.selected = new Set(t.select); if (t.gameLight) { S.tool = 'light'; const l = tools.find((x) => x.key === 'light'); await l.show?.(ed); }
+    if (t.select) S.selected = new Set(t.select); if (t.gameLight) { S.tool = 'light'; const l = tools.find((x) => x.key === 'light'); await l.show?.(ed); } if (t.boundary) tools.find((x) => x.key === 'boundary').reveal(ed, t.boundary);
     Object.assign(canvas.style, { width: `${t.width}px`, height: `${t.height}px`, position: 'fixed', zIndex: 9 }); renderer.showHelpers = false; await new Promise((r) => setTimeout(r, 50)); renderer.draw(S.camera, S.layers, (id) => (S.selected.has(id) ? 1 : 0));
     await send('done', await new Promise((r) => canvas.toBlob(r, 'image/png')));
   } catch (e) { await send('failed', e.message); }

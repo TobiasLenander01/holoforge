@@ -15,7 +15,7 @@ abstract class Feature
     public abstract void Export(ExportContext c, JToken edits);      // called only when the project has changes for this key
     public virtual void Command(string[] args) => throw new Exception("Nothing to do.");  // ModTool feature <frosty> <game> <key> <args...>
 
-    public static readonly Feature[] All = { new MusicFeature(), new PlanetFeature(), new WaterFeature(), new GroundFeature(), new LightFeature(), new TexturesFeature(), new ModelsFeature(), new AssetsFeature() };
+    public static readonly Feature[] All = { new MusicFeature(), new PlanetFeature(), new WaterFeature(), new GroundFeature(), new BoundaryFeature(), new LightFeature(), new TexturesFeature(), new ModelsFeature(), new AssetsFeature() };
 }
 
 sealed class ImportContext

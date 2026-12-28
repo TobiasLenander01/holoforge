@@ -2,7 +2,7 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs'; import path from 'node:path';
 import { Project } from '../shared/project.js'; import { Ground, fillHoles, baseFrom } from '../shared/groundtools.js';
-import { planetId, newPlanet, checkTarget, forExport, pathOf } from '../shared/target.js'; import { MODES, sortModes } from '../shared/modes.js'; import { jpegSize } from '../shared/jpeg.js';
+import { planetId, newPlanet, checkTarget, forExport, pathOf, aboutOf, ABOUT_MAX } from '../shared/target.js'; import { MODES, sortModes } from '../shared/modes.js'; import { jpegSize } from '../shared/jpeg.js';
 import { LANDS, STEEP, landOf, fieldOf, makeLand, newLand, outside, SAMPLE, sampleBase } from '../shared/landscapes.js';
 import { SCENE_FORMAT } from '../gamemaps.mjs'; import { server } from './game.test.mjs'; import { world } from './actions.test.mjs';
 const near = (a, b, e = 0.01) => assert.ok(Math.abs(a - b) <= e, `${a} is not ${b}`), DEG = 180 / Math.PI;
@@ -18,10 +18,15 @@ test('a planet keeps its id and its settings when it gets another name or anothe
   assert.deepEqual(forExport({ kind: 'replace', level: 'A/B', planet: a }), { kind: 'replace', level: 'A/B' }); for (const m of Object.values(MODES)) assert.ok(m.name); assert.deepEqual(sortModes(['Zz', 'Mode9', 'Blast', 'Blast']), ['Blast', 'Mode9', 'Zz']);
 });
 test('the places of a planet get names, and only names that make sense', () => {
-  const play = ['Mode1'], a = newPlanet({ name: 'A', places: { area: ' Thawing  Forest ', B: 'Pine Ridge', A: 'Boulder Field' } }, { play }); assert.deepEqual(a.places, { A: 'Boulder Field', B: 'Pine Ridge', area: 'Thawing Forest' }); assert.deepEqual(Object.keys(a.places), ['A', 'B', 'area']);
+  const play = ['Mode1'], a = newPlanet({ name: 'A', places: { area: ' Thawing  Forest ', B: 'Pine Ridge', A: 'Boulder Field' } }, { play }); assert.deepEqual(a.places, { A: 'Boulder Field', B: 'Pine Ridge', area: 'Thawing Forest' }); assert.deepEqual(Object.keys(a.places), ['A', 'B', 'area']); assert.deepEqual(newPlanet({ places: { planet: ' Alderaan ' } }, { play, old: a }).places, { ...a.places, planet: 'Alderaan' });
   const b = newPlanet({ name: 'Other', places: { B: null, C: 'Clearing' } }, { play, old: a }); assert.deepEqual(b.places, { A: 'Boulder Field', C: 'Clearing', area: 'Thawing Forest' }); assert.deepEqual(newPlanet({ menus: false }, { play, old: b }).places, b.places); assert.ok(!('places' in newPlanet({ places: null }, { play, old: b }))); assert.ok(!('places' in newPlanet({ name: 'A' }, { play })));
   for (const [places, why] of [[{ Z: 'x' }, /no place "Z"/], [{ A: ' ' }, /needs a name/], [{ A: 5 }, /needs a name/], [{ A: 'x'.repeat(41) }, /longer than 40/], ['x', /needs names/], [[], /needs names/]]) assert.throws(() => newPlanet({ name: 'A', places }, { play }), why);
   assert.deepEqual(checkTarget(JSON.parse(JSON.stringify(a))), a); assert.deepEqual(forExport(a).places, a.places); for (const places of ['x', { Z: 'x' }, { A: '' }, { A: ' x' }, { A: 1 }, []]) assert.equal(checkTarget({ ...a, places }), null);
+});
+test('a planet has a description of its own, and empty land never tells the story of the old map', () => {
+  const play = ['Mode1'], a = newPlanet({ name: 'A', about: '  Snow melts.\n The war  does not. ' }, { play }); assert.equal(a.about, 'Snow melts. The war does not.'); assert.equal(newPlanet({ name: 'B' }, { play, old: a }).about, a.about); for (const about of [null, '', '  ']) assert.ok(!('about' in newPlanet({ about }, { play, old: a })));
+  assert.throws(() => newPlanet({ name: 'A', about: 'x'.repeat(ABOUT_MAX + 1) }, { play }), /longer than/); assert.throws(() => newPlanet({ name: 'A', about: 5 }, { play }), /text/); assert.deepEqual(checkTarget(JSON.parse(JSON.stringify(a))), a); for (const about of [5, '', ' x', 'a  b', 'x'.repeat(ABOUT_MAX + 1)]) assert.equal(checkTarget({ ...a, about }), null);
+  const b = newPlanet({ name: 'Thawing Forest', places: { planet: 'Alderaan' } }, { play }); assert.match(aboutOf(b, true), /Alderaan/); assert.equal(aboutOf(b, false), undefined); assert.equal(aboutOf(a, true), a.about); assert.match(aboutOf(newPlanet({ name: 'Dunes' }, { play }), true), /Dunes/);
 });
 test('projects remember their base and their target, and refuse nonsense', () => {
   const p = new Project({ level: 'Levels/A', game: 7, count: 10, base: 'bare', target: newPlanet({ name: 'My planet' }, { play: ['Blast'] }) }), text = JSON.stringify(p), raw = JSON.parse(text); assert.equal(raw.version, 2); assert.equal(raw.base, 'bare'); assert.equal(JSON.stringify(Project.parse(raw)), text);

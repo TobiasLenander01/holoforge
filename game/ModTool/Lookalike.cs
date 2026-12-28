@@ -96,16 +96,21 @@ sealed class Lookalike
         return new ModelFile(Mesh.Name, levels);
     }
 
-    // Something to bump into for a tree without collision of its own: a box around its solid shape, up to a quarter of its height.
+    // Something to bump into for a tree without collision of its own: a box around its trunk, up to three quarters of its height, because many trees are set deep into the ground.
     public float[] Trunk(ModelFile model)
     {
-        int solid = Skins.FindIndex(s => !s.Cut); if (solid < 0 || !Leafy || Height < 10) return null; var v = model.Lods[0][solid].V; float low = float.MaxValue; for (int i = 0; i < v.Length; i += 12) low = Math.Min(low, v[i + 1]); float top = low + Height / 4;
-        // Edges that cross the box from below count too, because a trunk can have few points.
-        var x = new List<float>(); var z = new List<float>(); var index = model.Lods[0][solid].I;
-        for (int i = 0; i < index.Length; i += 3) for (int k = 0; k < 3; k++) { int a = index[i + k] * 12, b = index[i + (k + 1) % 3] * 12; if (v[a + 1] > top) continue; float t = v[b + 1] > top ? (top - v[a + 1]) / (v[b + 1] - v[a + 1]) : 1; x.Add(v[a]); z.Add(v[a + 2]); x.Add(v[a] + (v[b] - v[a]) * t); z.Add(v[a + 2] + (v[b + 2] - v[a + 2]) * t); }
-        if (x.Count < 12) return null; x.Sort(); z.Sort(); float At(List<float> l, double p) => l[(int)((l.Count - 1) * p)]; float x0 = At(x, 0.1), x1 = At(x, 0.9), z0 = At(z, 0.1), z1 = At(z, 0.9);
-        float ground = Math.Max(low - Height / 10, Math.Min(low, (float)((dynamic)set.BoundingBox).min.y)); // the lower end of some trunks is an object of its own
-        return Math.Max(x1 - x0, z1 - z0) > Height / 8 ? null : new[] { x0, ground, z0, x1, top, z1 };
+        int solid = Skins.FindIndex(s => !s.Cut); if (solid < 0 || !Leafy || Height < 10) return null; var v = model.Lods[0][solid].V; var index = model.Lods[0][solid].I; float low = float.MaxValue, high = float.MinValue; for (int i = 0; i < v.Length; i += 12) { low = Math.Min(low, v[i + 1]); high = Math.Max(high, v[i + 1]); }
+        float At(List<float> l, double p) => l[(int)((l.Count - 1) * p)];
+        // Where the trunk's edges cross a height: from there comes its width, not from branches or roots. A few heights together, because it leans and gets thinner.
+        var slices = new List<float[]>(); foreach (float part in new[] { 0.04f, 0.1f, 0.16f, 0.22f, 0.28f, 0.34f, 0.4f, 0.46f, 0.52f })
+        {
+            float y = low + Height * part; var x = new List<float>(); var z = new List<float>();
+            for (int i = 0; i < index.Length; i += 3) for (int k = 0; k < 3; k++) { int a = index[i + k] * 12, b = index[i + (k + 1) % 3] * 12; if (v[a + 1] > y || v[b + 1] <= y) continue; float t = (y - v[a + 1]) / (v[b + 1] - v[a + 1]); x.Add(v[a] + (v[b] - v[a]) * t); z.Add(v[a + 2] + (v[b + 2] - v[a + 2]) * t); }
+            if (x.Count < 3) continue; x.Sort(); z.Sort(); slices.Add(new[] { At(x, 0.1), At(z, 0.1), At(x, 0.9), At(z, 0.9) });
+        }
+        float Wide(float[] q) => Math.Max(q[2] - q[0], q[3] - q[1]); if (slices.Count == 0) return null; var widths = slices.Select(Wide).OrderBy(w => w).ToList(); float usual = widths[widths.Count / 2]; var trunk = slices.Where(q => Wide(q) <= usual * 1.6f).ToList();
+        float Mean(int k) => trunk.Average(q => q[k]); float top = Math.Min(high, low + Height * 0.75f), ground = Math.Max(low - Height / 10, Math.Min(low, (float)((dynamic)set.BoundingBox).min.y)); // the lower end of some trunks is an object of its own
+        return usual > Height / 8 ? null : new[] { Mean(0), ground, Mean(1), Mean(2), top, Mean(3) };
     }
 
     // The game stores directions along a picture the other way round, and the third one either as a sign or in full.

@@ -59,12 +59,12 @@ function groundColour(scene) {
 
 export class GameRenderer {
   constructor(canvas) {
-    this.canvas = canvas; this.showHelpers = false; this.drawn = 0; this.look = { ...LOOK }; this.brush = null; this.water = null;
+    this.canvas = canvas; this.showHelpers = false; this.drawn = 0; this.look = { ...LOOK }; this.brush = null; this.water = this.walls = null;
     const gl = this.gl = canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance' });
     if (!gl) throw new Error('This browser cannot show the 3D view. Open the editor in a current version of Chrome or Edge with hardware acceleration on.');
   }
 
-  setMap(data) { this.data = data; this.soil = groundColour(data.scene); this.look = { ...LOOK }; this.brush = this.water = null; this.buildEntries(); this.init(); }
+  setMap(data) { this.data = data; this.soil = groundColour(data.scene); this.look = { ...LOOK }; this.brush = this.water = this.walls = null; this.buildEntries(); this.init(); }
   setLook(look) { this.look = { ...LOOK, ...look }; }
 
   // One entry per visible model part, grouped by model so each model is drawn once with many positions.
@@ -189,9 +189,10 @@ export class GameRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.grids[k].tex); gl.pixelStorei(gl.UNPACK_ROW_LENGTH, n); gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x0); gl.pixelStorei(gl.UNPACK_SKIP_ROWS, z0); gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, z0, x1 - x0 + 1, z1 - z0 + 1, gl.RED, gl.FLOAT, this.data.terrain[k]); for (const p of [gl.UNPACK_ROW_LENGTH, gl.UNPACK_SKIP_PIXELS, gl.UNPACK_SKIP_ROWS]) gl.pixelStorei(p, 0);
   }
   // See-through surfaces: [{ positions, indices, colour, alpha, lift }].
-  setWater(list) {
-    const gl = this.gl; for (const w of this.water ?? []) { gl.deleteVertexArray(w.vao); gl.deleteBuffer(w.vbo); gl.deleteBuffer(w.ibo); }
-    this.water = list?.map((w) => { const vao = gl.createVertexArray(), vbo = gl.createBuffer(), ibo = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, w.positions, gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, w.indices, gl.STATIC_DRAW); gl.bindVertexArray(null); return { ...w, vao, vbo, ibo, count: w.indices.length }; }) ?? null;
+  setWalls(list) { this.setWater(list, 'walls'); } // the same see-through surfaces, for lines that stand on the ground
+  setWater(list, key = 'water') {
+    const gl = this.gl; for (const w of this[key] ?? []) { gl.deleteVertexArray(w.vao); gl.deleteBuffer(w.vbo); gl.deleteBuffer(w.ibo); }
+    this[key] = list?.map((w) => { const vao = gl.createVertexArray(), vbo = gl.createBuffer(), ibo = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, w.positions, gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, w.indices, gl.STATIC_DRAW); gl.bindVertexArray(null); return { ...w, vao, vbo, ibo, count: w.indices.length }; }) ?? null;
   }
   // The same light for everything in the view.
   light({ u }, camera) {
@@ -264,9 +265,9 @@ export class GameRenderer {
     gl.disable(gl.DEPTH_TEST); gl.useProgram(this.sky.p); gl.uniformMatrix4fv(this.sky.u.uInv, false, inv); this.light(this.sky, camera); gl.uniform3fv(this.sky.u.uTop, l.skyTop); gl.uniform4f(this.sky.u.uPic, l.sky?.gain ?? 0, l.sky?.turn ?? 0, l.sky?.level ?? 0, 0); gl.uniform4f(this.sky.u.uEdge, l.sky?.from ?? 0, l.sky?.to ?? 1, l.sky?.bottom ?? 0, l.sky?.top ?? 1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, l.sky?.tex ?? this.blank); gl.bindVertexArray(this.empty); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
     this.drawGround(this.ground, vp, camera);
     const { p, u } = this.main; gl.useProgram(p); gl.uniformMatrix4fv(u.uVP, false, vp); this.light(this.main, camera); gl.uniform4f(u.uBrush, 0, 0, 0, 0); this.drawObjects(this.main, draws);
-    if (this.water?.length) {
+    if (this.water?.length || this.walls?.length) {
       gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.bindTexture(gl.TEXTURE_2D, this.blank); gl.uniform1f(u.uCut, 0); gl.vertexAttrib2f(1, 0, 0); gl.vertexAttrib3f(2, 1, 0, 0); gl.vertexAttrib3f(3, 0, 1, 0); gl.vertexAttrib3f(4, 0, 0, 1); gl.vertexAttrib2f(6, 0, 0);
-      for (const w of this.water) { gl.vertexAttrib3f(5, 0, w.lift ?? 0, 0); gl.uniform4f(u.uTint, ...w.colour, 0); gl.uniform1f(u.uAlpha, w.alpha ?? 0.7); gl.bindVertexArray(w.vao); gl.drawElements(gl.TRIANGLES, w.count, gl.UNSIGNED_INT, 0); }
+      for (const w of [...this.water ?? [], ...this.walls ?? []]) { gl.vertexAttrib3f(5, 0, w.lift ?? 0, 0); gl.uniform4f(u.uTint, ...w.colour, 0); gl.uniform1f(u.uAlpha, w.alpha ?? 0.7); gl.bindVertexArray(w.vao); gl.drawElements(gl.TRIANGLES, w.count, gl.UNSIGNED_INT, 0); }
       gl.depthMask(true); gl.disable(gl.BLEND);
     }
     gl.bindVertexArray(null);

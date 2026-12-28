@@ -67,6 +67,8 @@ A mod that breaks one of these opens fine in Frosty, but crashes the game while 
 | A shader preset (`..._graph/blocks`) and a model's settings (`..._mesh/blocks`) name pictures by the **inner** id of the texture, not by its file id. All of them have to load, also the default pictures of a preset that the model replaces. | Crash while the bundle loads. The first four bytes of the picture's id can show up in the crash log |
 | Every model has a row in the `MeshVariationDatabase` of the bundle it loads with. | Model missing or crash |
 | `MaterialId` in that row belongs to one material only, and is the name of a "Names" block in the model's `_mesh/blocks` file. | Crash on loading |
+| A boundary (`VolumeVectorShapeData`) is a closed line of 4 to 195 corners that never crosses itself. Holds for all 504 in the game. | Not known; the export refuses it |
+| Every planet (`PlanetInformationAsset`) loads with the entries of all of its maps. | Not known; the export checks it |
 | A settings block with the hash 0 is the empty block, and stays 0. | Crash on loading |
 
 How to find the next one: the crash log of Kyber (`%APPDATA%\ArmchairDevelopers\Kyber\Logs`) shows the last bundle that was loaded and the registers. Look for a number from there inside the files the mod brings, compare with a mod that works, form a rule, and check it against *all* of the game's own files before adding it.

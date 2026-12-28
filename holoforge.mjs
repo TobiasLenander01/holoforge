@@ -16,7 +16,7 @@ const HELP = `Holoforge from the command line
   node holoforge.mjs run <project> <file.json | ->       carries out a list of commands (- reads them from the input)
   node holoforge.mjs run <project> '<json>' [--dry]      the same, written directly; --dry saves nothing
   node holoforge.mjs library                             makes the library of all objects of the game (once; then use the library command)
-  node holoforge.mjs view <project> <out.png> ['<json>'] draws the map: {"from":[x,y,z],"to":[x,y,z]} or {"object":id}, "gameLight":true, "width", "height"
+  node holoforge.mjs view <project> <out.png> ['<json>'] draws the map: {"from":[x,y,z],"to":[x,y,z]} or {"object":id}, "gameLight":true, "boundary":"Mode9", "width", "height"
   node holoforge.mjs export <project>                    makes the mod file
   node holoforge.mjs folders                             where the game and Frosty were found
   node holoforge.mjs folders <game|frosty> <path | auto> chooses a folder, or finds it automatically again

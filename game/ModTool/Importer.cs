@@ -41,7 +41,7 @@ sealed class Scene
 
 sealed partial class Importer
 {
-    public const int Format = 6;
+    public const int Format = 7;
     readonly string level, folder;
     string leaveOut; // the scenery, when only the land is wanted
     int triangles = 1200, pixels = 128; // how detailed models and pictures get

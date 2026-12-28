@@ -4,14 +4,14 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { bareMaps, leftovers } from './shared/grounds.js';
 import { Project } from './shared/project.js';
-import { idOf, planetOf, newPlanet, checkTarget, forExport } from './shared/target.js';
+import { idOf, planetOf, newPlanet, checkTarget, forExport, aboutOf } from './shared/target.js';
 import { runCommands, describe, guide, ActionError } from './actions.mjs';
 import { ASSET_FORMAT } from './shared/assets.js';
 import { createTasks } from './pictures.mjs';
 import { createFolders, pickFolder, search } from './folders.mjs';
 
 const KEEP_BACKUPS = 15, MAPS_FORMAT = 2; // matches Maps.Format in game/ModTool
-export const SCENE_FORMAT = 6; // matches Importer.Format in game/ModTool
+export const SCENE_FORMAT = 7; // matches Importer.Format in game/ModTool
 // The empty land of a map, without its scenery, is kept beside the whole map under a name of its own.
 export const BARE = '-bare';
 export const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 100);
@@ -191,7 +191,7 @@ export function createGameMaps({ root, exportsDir, writeSafely, HttpError, run =
     const other = target?.kind === 'replace' ? (await maps()).maps.find((m) => m.level === target.level) ?? (() => { throw new HttpError(409, 'The map that this mod should replace is not in the game. Choose another one.'); })() : info;
     return start('export', pid, async (onLine) => {
       const edits = path.join(projects, pid, 'export.json'), where = [other.planet, other.title].filter(Boolean).join(', ') || other.name, does = target?.kind === 'new' ? `Adds the planet "${target.name}" to the game.` : `Changes ${where} (${other.name}) while this mod is on.`;
-      await writeSafely(edits, JSON.stringify({ title: project.title, description: `${does} Made with Holoforge.`, files, base, target: target ? forExport(target) : undefined, edits: project.edits, copies: project.copies, features: project.features }));
+      await writeSafely(edits, JSON.stringify({ title: project.title, description: `${does} Made with Holoforge.`, files, base, target: target ? forExport(target) : undefined, about: target?.kind === 'new' ? aboutOf(target, base === 'bare') : undefined, edits: project.edits, copies: project.copies, features: project.features }));
       try { await run(root, ['export', s.frosty, s.game, folder, edits, out], onLine); } finally { await fs.rm(edits, { force: true }); }
       lastExport = out; return { file: out, bytes: (await fs.stat(out)).size, summary: job.text, target: target ? forExport(target) : { kind: 'replace', level: info.level } };
     });

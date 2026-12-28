@@ -29,7 +29,8 @@ sealed partial class NewMaps
         public string cover, about;                       // a picture (jpg) for Kyber, and a text for the menus
         public string instead;                            // the level of the game whose place it takes in the menus
         public bool menus = true;                         // offered in the menus of the game
-        public Dictionary<string, string> places;         // own names for the command posts ("A" to "H") and for the area ("area")
+        public Dictionary<string, string> places;         // own names for the command posts ("A" to "H"), for the area ("area") and for the planet it lies on ("planet")
+        public bool scratch;                              // land of its own, so the planet of the map it starts as means nothing
     }
     public string title, description;
     public List<Map> maps = new List<Map>();
@@ -37,7 +38,7 @@ sealed partial class NewMaps
     // One of the game's own files that a new map loads too, or a new file.
     sealed class Made
     {
-        public Map Map; public EbxAssetEntry From, InfoFrom, Place; public EbxAsset Level, Description, Registry, Info; public Part Main; public List<Part> Parts = new List<Part>();
+        public Map Map; public EbxAssetEntry From, InfoFrom, Place; public EbxAsset Level, Description, Registry, Info, World; public Part Main; public List<Part> Parts = new List<Part>();
         public Dictionary<AssetEntry, AssetEntry> Twins = new Dictionary<AssetEntry, AssetEntry>(); // a copy, and the file of the game it was made from
     }
 
@@ -58,7 +59,7 @@ sealed partial class NewMaps
     // An edited map, as a map of its own. Returns what to tell the user.
     public static string Publish(EditFile input, Scene scene, Edited edited, string output, NewMaps into = null)
     {
-        var t = input.target; var level = Am.GetEbxEntry(scene.level); var map = new Map { from = level.Name, about = input.about }; if (scene.bare) map.without.Add(Scenery(level) ?? throw new Exception("The land of this map can't be used without its scenery.")); var play = Maps.Play(level.Name);
+        var t = input.target; var level = Am.GetEbxEntry(scene.level); var map = new Map { from = level.Name, about = input.about, scratch = scene.bare }; if (scene.bare) map.without.Add(Scenery(level) ?? throw new Exception("The land of this map can't be used without its scenery.")); var play = Maps.Play(level.Name);
         if (t?.kind == "new") { map.name = t.name; map.path = t.path; map.menus = t.menus; map.modes = t.modes; map.places = t.places; if (t.cover != null) map.cover = Path.Combine(input.files, Path.GetFileName(t.cover)); }
         else
         {
