@@ -28,8 +28,7 @@ The game was updated? Load your map again when Holoforge asks for it.
 - **From scratch** starts on desert, snow or grass. Each takes its ground, sky and light from a map of the game, and the far landscape of that map stays as the horizon.
 - **New land has one kind of ground** all over: sand, snow or grass. Rock and roads of the old land are removed from it. A little of them can stay at the edge of the new land. Shadows far away are off, unless you choose **Draw while playing** in **Sky and light**.
 - **A planet with grass is not in Instant Action.** The map it is made from has no Supremacy and no missions, so only Arcade can offer it. Desert and snow are in both.
-- **Dark shadows or tufts of grass come and go on new grass land when you turn the camera.** A known fault of planets from scratch that is not solved yet.
-- **Ground is blurry until you come closer.** On new desert and grass land it can also stay blurry close by. That is not solved yet. The game draws sharp ground piece by piece, and only 1 piece per frame with **Texture quality** on low, 2 on medium and 4 on high or ultra. Bare land shows much more ground at once than a map full of buildings, so there it is easier to see. Set **Texture quality** to high or ultra in the game's video options.
+- **Ground can look blurry in patches close up.** On new desert and grass land, some square terrain patches can stay low resolution even on Ultra graphics settings. This is a known Frostbite baked-terrain limit on stripped maps and is not solved yet (see [terrain-experiments.md](terrain-experiments.md)).
 
 ## What can't be changed
 
