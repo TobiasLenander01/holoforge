@@ -205,6 +205,7 @@ sealed class TexturesFeature : Feature
         var parts = Codec.Encode(kind, mips); var data = parts.SelectMany(p => p).ToArray(); if (data.Length != before.Length) throw new Exception("A replaced picture has the wrong size.");
         Codec.Check(kind, data, pic);
         var head = (byte[])t.Head.Clone(); TexFile.Store(head, data, t.Res); c.Res(t.Res.Name, head); c.AddedChunk(t.Chunk, data);
+        c.ReplacedTextures.Add(t.Asset.Guid);
     }
 
     // The same steps, in the same order, as adjustPixel in textures.js.

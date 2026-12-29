@@ -266,6 +266,26 @@ sealed class LightFeature : Feature
         if (n > 0) c.Note(mode == "live" ? "far shadows follow the sun" : "far shadows off");
     }
 
+    // The ground of the map lies just below the one of meshes. For shadows the game draws it in coarse pieces, and in hollows these would stick out and throw boxy shadows.
+    // The meshes throw the shadows of the land instead. The game's own space maps turn this off the same way.
+    public static void NoGroundShadows(ExportContext c)
+    {
+        const string field = "CastTerrainShadowsEnable"; int n = 0;
+        foreach (string look in Skies(c))
+        {
+            // A copy made for this planet has no original.
+            bool cloned = c.ClonedVe.TryGetValue(look, out var target); string file = cloned ? target : look; 
+            if (!GroundShadows(Am.GetEbx(Am.GetEbxEntry(file), !cloned))) continue;
+            var asset = cloned ? Am.GetEbx(Am.GetEbxEntry(file)) : c.Open(file); var parts = asset.Objects.ToList(); object sun = Sun(asset); Set(c, file, parts.IndexOf(sun), sun, field, 0); n++;
+            if (cloned) { asset.Update(); Am.ModifyEbx(file, asset); }
+        }
+        if (n == 0) c.Note("the sun of this map was not found, so hollows may get boxy shadows");
+    }
+    static object Sun(EbxAsset sky) => sky.Objects.FirstOrDefault(o => o.GetType().Name == "OutdoorLightComponentData");
+    public static IEnumerable<string> Skies(ExportContext c) => c.scene.features.TryGetValue("light", out var f) && f is JObject o ? o["looks"].Select(l => (string)l["id"]).ToList() : new List<string>();
+    // Whether this sky has a sun of its own that lets the ground of the map throw shadows.
+    public static bool GroundShadows(EbxAsset sky) { object sun = Sun(sky); return sun != null && (bool)Get(sun, "CastTerrainShadowsEnable") && (Active(sun, "SunIntensity") || Active(sun, "CastTerrainShadowsEnable")); }
+
     // Some maps have two weathers, and the game picks one of them by chance when a match starts. Empty land always gets the main one, which is also what the editor shows:
     // the level tells one of its parts to load for each result, and here every result points to the same part.
     public static void OneWeather(ExportContext c)

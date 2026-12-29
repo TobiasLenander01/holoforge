@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Frosty.Core;
 using Frosty.Hash;
 using FrostySdk;
@@ -28,8 +29,107 @@ sealed class Donor
     public EbxAssetEntry Asset; public ResAssetEntry Res, Blocks; public MeshSet Set; public byte[] SetData, BlockData;
     static AssetManager Am => Game.Am;
 
+    public static readonly string[] FallbackDonors =
+    {
+        "objects/props/objectsets/hoth/blankets/blankets_02_mesh",
+        "s5_1/objects/_galacticrepublic/props/barrierclonebase_01/rep_barrierclonebase_02_mesh",
+        "objects/props/objectsets/takodana/shielddecorative_01/shielddecorative_01_mesh",
+        "levels/mp/kashyyyk_01/prefabs/kashyyykbase_interiorpropcluster_02_mesh"
+    };
+
+    static bool HasTextures(dynamic look) { int n = 0; foreach (dynamic p in look.TextureParameters) if ((string)p.ParameterName == "_BaseColor" || (string)p.ParameterName == "_Normal") n++; return n == 2; }
+    static bool UsableOn(EbxAssetEntry level, Donor d) { if (d == null) return false; var need = Shaders.Of(d.Asset); return Shaders.On(level, need).Count == need.Count; }
+
+    // Finds a simple 1-material SS_PropsPreset RigidMeshAsset donor and host LayerData/bundle usable on this map.
+    // Prioritizes level.Bundles when preferLevelBundle or scene.bare is true so added terrain meshes load in every game mode.
+    public static Donor Resolve(Scene scene, EbxAssetEntry level, bool preferLevelBundle, string preferredDonor, out int bundleId, out LayerInfo hostLayer, out List<int> hostLayerIndices)
+    {
+        bundleId = -1; hostLayer = null; hostLayerIndices = new List<int>();
+        var shader = Am.GetEbxEntry(Shader); if (shader == null) return null;
+        var counts = new int[scene.layers.Count]; foreach (var o in scene.objects) if (scene.items[o[2]].parts.Count > 0) counts[o[1]]++;
+        var hosts = new Dictionary<int, List<int>>();
+        for (int i = 0; i < scene.layers.Count; i++)
+        {
+            var l = scene.layers[i];
+            if (!l.on || Regex.IsMatch(l.file + "|" + l.group, "Lobby|Menu|SplitScreen", RegexOptions.IgnoreCase)) continue;
+            var e = Am.GetEbxEntry(l.file);
+            if (e == null || e.Type != "LayerData" || e.Bundles.Count != 1) continue;
+            int b = e.Bundles[0];
+            if (scene.bare && !level.Bundles.Contains(b)) continue;
+            if (!Am.EnumerateEbx("MeshVariationDatabase").Any(db => db.Bundles.Contains(b))) continue;
+            if (!hosts.TryGetValue(b, out var list)) hosts[b] = list = new List<int>();
+            list.Add(i);
+        }
+        if (hosts.Count == 0) return null;
+
+        var orderedHosts = hosts
+            .OrderByDescending(h => (preferLevelBundle || scene.bare) && level.Bundles.Contains(h.Key) ? 1 : 0)
+            .ThenByDescending(h => h.Value.Sum(i => counts[i]))
+            .ToList();
+
+        int scenery = scene.bare && NewMaps.Scenery(level) != null ? Am.GetBundleId("win32/" + level.Name.Substring(0, level.Name.LastIndexOf('/') + 1) + NewMaps.Scenery(level)) : -1;
+
+        void SelectHost(KeyValuePair<int, List<int>> h, out int bId, out LayerInfo layer, out List<int> indices)
+        {
+            bId = h.Key;
+            var sorted = h.Value.OrderByDescending(i => scene.layers[i].placed).ThenByDescending(i => counts[i]).ToList();
+            layer = scene.layers[sorted[0]];
+            indices = sorted.OrderBy(i => i).ToList();
+        }
+
+        // 1. Honor previously selected donor if still valid and shaders are loaded on this level.
+        if (!string.IsNullOrEmpty(preferredDonor))
+        {
+            var d = From(Am.GetEbxEntry(preferredDonor));
+            if (d != null && (!scene.bare || UsableOn(level, d)))
+            {
+                var h = orderedHosts.FirstOrDefault(x => scene.bare || d.Asset.Bundles.Contains(x.Key));
+                if (h.Value == null) h = orderedHosts[0];
+                SelectHost(h, out bundleId, out hostLayer, out hostLayerIndices);
+                return d;
+            }
+        }
+
+        // 2. Search local MeshVariationDatabases (same logic as ModelsFeature.Import).
+        foreach (var h in orderedHosts.Take(6))
+        {
+            int searchBundle = scene.bare && scenery >= 0 ? scenery : h.Key;
+            var found = new HashSet<EbxAssetEntry>();
+            foreach (var db in Am.EnumerateEbx("MeshVariationDatabase").Where(x => x.Bundles.Contains(searchBundle)))
+                foreach (dynamic e in ((dynamic)Am.GetEbx(db, true).RootObject).Entries)
+                {
+                    if (e.Materials.Count != 1 || (uint)e.VariationAssetNameHash != 0 || (Guid)e.Materials[0].SurfaceShaderGuid != shader.Guid || !HasTextures(e.Materials[0])) continue;
+                    EbxAssetEntry mesh = Game.Target(e.Mesh);
+                    if (mesh != null && mesh.Type == "RigidMeshAsset" && mesh.Bundles.Contains(searchBundle)) found.Add(mesh);
+                }
+            var donors = found.OrderBy(m => m.Name, StringComparer.Ordinal).Take(60).Select(From).Where(d => d != null).ToList();
+            if (scene.bare) donors.RemoveAll(d => !UsableOn(level, d));
+            if (donors.Count == 0) continue;
+            SelectHost(h, out bundleId, out hostLayer, out hostLayerIndices);
+            return donors.OrderBy(d => Math.Abs(d.Set.Lods.Count - 4)).ThenBy(d => d.Asset.Name, StringComparer.Ordinal).First();
+        }
+
+        // 3. Fallback to global SS_PropsPreset meshes whose compiled shaders are loaded on level.
+        SelectHost(orderedHosts[0], out bundleId, out hostLayer, out hostLayerIndices);
+        var fallback = new List<Donor>();
+        foreach (string name in FallbackDonors)
+        {
+            var e = Am.GetEbxEntry(name); if (e == null) continue;
+            var d = From(e); if (d != null && UsableOn(level, d)) fallback.Add(d);
+        }
+        if (fallback.Count > 0) return fallback.OrderBy(d => Math.Abs(d.Set.Lods.Count - 4)).ThenBy(d => d.Asset.Name, StringComparer.Ordinal).First();
+
+        // 4. Last-resort scan across all RigidMeshAssets matching SS_PropsPreset.
+        foreach (var e in Am.EnumerateEbx("RigidMeshAsset").Where(x => x.Name.IndexOf("prop", StringComparison.OrdinalIgnoreCase) >= 0).OrderBy(x => x.Name, StringComparer.Ordinal).Take(200))
+        {
+            var d = From(e);
+            if (d != null && UsableOn(level, d)) return d;
+        }
+        return null;
+    }
+
     // Null when it isn't as simple as needed.
-    public static Donor From(EbxAssetEntry e) { try { return new Donor(e); } catch (Exception) { return null; } }
+    public static Donor From(EbxAssetEntry e) { if (e == null) return null; try { return new Donor(e); } catch (Exception) { return null; } }
     static Donor FromPlant(EbxAssetEntry e) { try { return new Donor(e, true); } catch (Exception) { return null; } }
 
     // A plant that always loads with this map, or null.
@@ -145,6 +245,13 @@ sealed class ModelAssets
     {
         var from = slot == Donor.Colour ? colourFile : normalFile;
         var mips = new List<Pic> { pic }; while (mips.Last().W > 1 || mips.Last().H > 1) mips.Add(mips.Last().Resize(Math.Max(1, mips.Last().W / 2), Math.Max(1, mips.Last().H / 2), from.Srgb)); if (cover > 0) { mips = mips.Select(p => Keep(p, cover)).ToList(); pic = mips[0]; }
+        return Texture(name, slot, pic, mips);
+    }
+
+    public EbxAsset Texture(string name, uint slot, Pic pic, IList<Pic> customMips)
+    {
+        var from = slot == Donor.Colour ? colourFile : normalFile;
+        var mips = customMips;
         var parts = Codec.Encode("BC7", mips); var data = parts.SelectMany(p => p).ToArray(); Codec.Check("BC7", data, pic);
         var head = (byte[])from.Head.Clone(); void Put(int at, byte[] b) => b.CopyTo(head, at);
         Put(22, BitConverter.GetBytes((ushort)pic.W)); Put(24, BitConverter.GetBytes((ushort)pic.H)); head[30] = (byte)mips.Count; head[31] = (byte)(Math.Max(pic.W, pic.H) >= 256 ? 2 : 0); // as the game's own
@@ -194,9 +301,9 @@ sealed class ModelAssets
     }
 
     // The donor's first section is what you see; the others are plain shapes for depth and shadows, with texture positions when they are cut out.
-    static byte[] Build(MeshSetLod lod, ModelFile.Part part, float[] shift, float detail)
+    static byte[] Build(MeshSetLod lod, ModelFile.Part part, float[] shift, float detail, float tile)
     {
-        var ms = new MemoryStream(); var w = new BinaryWriter(ms); var lists = new List<int[]>(); float density = Density(part), second = detail / density; void Half(float v) => w.Write(HalfUtils.Pack(v)); var v0 = part.V;
+        var ms = new MemoryStream(); var w = new BinaryWriter(ms); var lists = new List<int[]>(); float density = Density(part), second = tile > 0 ? Math.Max(1f, (float)Math.Round(detail * tile)) : detail / density; void Half(float v) => w.Write(HalfUtils.Pack(v)); var v0 = part.V;
         bool cut = lod.Sections[1].GeometryDeclDesc[0].Streams[0].VertexStride == 12; uint At(int i) => cut ? HalfUtils.Pack(v0[i * 12 + 10] - shift[0]) | (uint)HalfUtils.Pack(v0[i * 12 + 11] - shift[1]) << 16 : 0;
         var ids = new Dictionary<(ulong, uint), int>(); var points = new List<(ulong, uint)>(); var depth = new int[part.Points];
         for (int i = 0; i < part.Points; i++)
@@ -230,14 +337,15 @@ sealed class ModelAssets
 
     // One material of the user's model as a game mesh. Returns the new mesh file.
     public EbxAsset Mesh(string name, ModelFile model, int material, Func<string, Pic> picture, PointerRef? distances = null) => Mesh(name, model, material, Material(name + "_t", model.Materials[material], picture), distances);
-    public EbxAsset Mesh(string name, ModelFile model, int material, (EbxAsset colour, EbxAsset normal) pictures, PointerRef? distances = null, float[] whole = null)
+    public EbxAsset Mesh(string name, ModelFile model, int material, (EbxAsset colour, EbxAsset normal) pictures, PointerRef? distances = null, float[] whole = null, float tile = 0) // tile: metres one picture covers on the ground; fine detail then repeats a whole number of times in it, so tiles meet
     {
         name += "_mesh"; var (colour, normal) = pictures;
         var set = donor.Fresh(); uint before = set.NameHash; set.FullName = name; var full = model.Lods.Select(l => l[material]).FirstOrDefault(p => p.I.Length > 3) ?? model.Lods[0][material]; var box = whole ?? ModelFile.Box(model.Lods.Select(l => l[material])); object boxed = BoxOf(box); Private(typeof(MeshSet), "m_boundingBox").SetValue(set, boxed);
         // Small numbers keep their precision, and pictures repeat, so whole steps can go.
         var shift = new[] { (float)Math.Floor(Enumerable.Range(0, full.Points).Average(i => (double)full.V[i * 12 + 10])), (float)Math.Floor(Enumerable.Range(0, full.Points).Average(i => (double)full.V[i * 12 + 11])) };
-        float detail = ((List<float>)Private(typeof(MeshSetSection), "m_texCoordRatios").GetValue(set.Lods[0].Sections[0]))[1]; var chunks = new List<Guid>();
-        for (int i = 0; i < set.Lods.Count; i++) { var lod = set.Lods[i]; lod.Name = name; var data = Build(lod, model.Lods[LevelFor(i, set.Lods.Count, model.Lods.Count)][material], shift, detail); chunks.Add(lod.ChunkId = AddChunk(name + " " + i, data)); }
+        var ratios0 = (List<float>)Private(typeof(MeshSetSection), "m_texCoordRatios").GetValue(set.Lods[0].Sections[0]);
+        float detail = ratios0.Count > 1 ? ratios0[1] : 1f; var chunks = new List<Guid>();
+        for (int i = 0; i < set.Lods.Count; i++) { var lod = set.Lods[i]; lod.Name = name; var data = Build(lod, model.Lods[LevelFor(i, set.Lods.Count, model.Lods.Count)][material], shift, detail, tile); chunks.Add(lod.ChunkId = AddChunk(name + " " + i, data)); }
         byte[] raw = set.SaveBytes(); var res = AddRes(name, ResourceType.MeshSet, set.ResourceMeta, raw); foreach (var id in chunks) res.LinkAsset(Am.GetChunkEntry(id));
 
         var asset = Copy(donor.Asset, name); dynamic root = asset.RootObject; root.MeshSetResource = new ResourceRef(res.ResRid); root.NameHash = set.NameHash; if (distances != null) root.LodGroup = distances.Value;

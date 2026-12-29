@@ -24,6 +24,8 @@ sealed class EditFile
     public string title, description;
     public List<Edit> edits = new List<Edit>(), copies = new List<Edit>();
     public List<string> skip = new List<string>(), copy = new List<string>(); // for finding what the game trips over: kinds of changes to leave out, and files of the map the planet gets an unchanged copy of
+    public List<string> settings = new List<string>(); // console commands that run when the map starts, see EngineSettings
+    public int fade = -1; // for tests: 0 to 255 is how strongly the big colour picture lies over new land, -1 leaves it as the map has it
     public string files, folder; // folder with the files the user added; optional imported map folder for multi-donor mods
     public Dictionary<string, JToken> features = new Dictionary<string, JToken>();
 }
@@ -80,7 +82,7 @@ sealed class Exporter
         if (all == null) throw new Exception("There is no planet to make.");
         all.Finish(output);
     }
-    public bool Skip(string kind) => input.skip.Contains(kind);
+    public bool Skip(string kind) => input.skip.Contains(kind); public int Fade => input.fade;
 
     public void Run(NewMaps into = null)
     {
@@ -95,6 +97,8 @@ sealed class Exporter
         // The stored far shadows show the hills and buildings that empty land no longer has.
         if (scene.bare && !Skip("shadows") && ((input.features.TryGetValue("light", out var light) ? light as JObject : null)?["farShadows"] ?? "keep").ToString() == "keep") LightFeature.FarShadows(context, "off");
         if (scene.bare && !Skip("weather")) LightFeature.OneWeather(context);
+        if (context.MeshGround && !Skip("groundshadow")) LightFeature.NoGroundShadows(context);
+        EngineSettings.Add(context, input.settings);
         foreach (string n in input.copy) Open(n);
         foreach (var k in input.features.Keys) if (!Feature.All.Any(f => f.Key == k)) throw new Exception("This project uses a tool this version doesn't have: " + k);
 

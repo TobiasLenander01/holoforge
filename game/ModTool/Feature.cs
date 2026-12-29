@@ -15,7 +15,7 @@ abstract class Feature
     public abstract void Export(ExportContext c, JToken edits);      // called only when the project has changes for this key
     public virtual void Command(string[] args) => throw new Exception("Nothing to do.");  // ModTool feature <frosty> <game> <key> <args...>
 
-    public static readonly Feature[] All = { new MusicFeature(), new PlanetFeature(), new WaterFeature(), new GroundFeature(), new BoundaryFeature(), new LightFeature(), new TexturesFeature(), new ModelsFeature(), new AssetsFeature() };
+    public static readonly Feature[] All = { new MusicFeature(), new PlanetFeature(), new WaterFeature(), new TexturesFeature(), new GroundFeature(), new BoundaryFeature(), new LightFeature(), new ModelsFeature(), new AssetsFeature() };
 }
 
 sealed class ImportContext
@@ -34,9 +34,10 @@ sealed class ExportContext
     readonly Exporter exporter; readonly string projectFiles;
     public readonly Scene scene; public readonly string folder;      // the loaded map
     public readonly Dictionary<string, string> ClonedVe = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // original VE -> per-planet cloned VE
+    public readonly HashSet<Guid> ReplacedTextures = new HashSet<Guid>();
     public ExportContext(Exporter exporter, Scene scene, string folder, string projectFiles) { this.exporter = exporter; this.scene = scene; this.folder = folder; this.projectFiles = projectFiles; }
 
-    public bool Skip(string kind) => exporter.Skip(kind);
+    public bool Skip(string kind) => exporter.Skip(kind); public int Fade => exporter.Fade; public bool MeshGround; // the ground of the map lies hidden below one of meshes
 
     // Where an object of the map ends up, null when the user removed it.
     public float[] Placed(int i) => exporter.Placed(i);
@@ -63,6 +64,6 @@ sealed class ExportContext
     public void AddedRes(string name, byte[] data) => exporter.addedRes[name] = data;
     public void AddedChunk(Guid id, byte[] data) => exporter.addedChunks[id] = data;
     // A game file, unchanged, that has to load with another part of the map too. The mod only holds its name.
-    public void Bring(AssetEntry e, int bundle) { e.AddToBundle(bundle); exporter.Bring(e, bundle); }
+    public void Bring(AssetEntry e, int bundle) { if (!e.IsInBundle(bundle)) e.AddToBundle(bundle); exporter.Bring(e, bundle); }
     public void Note(string text) => exporter.notes.Add(text);       // "3 textures replaced", shown when the mod is ready
 }

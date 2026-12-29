@@ -19,30 +19,10 @@ sealed class ModelsFeature : Feature
 
     public override object Import(ImportContext c)
     {
-        var scene = c.scene; var count = new int[scene.layers.Count]; foreach (var o in scene.objects) if (scene.items[o[2]].parts.Count > 0) count[o[1]]++;
-        // Layers that are always there, by the bundle that brings them.
-        var hosts = new Dictionary<int, List<int>>();
-        for (int i = 0; i < scene.layers.Count; i++) { var l = scene.layers[i]; var e = Am.GetEbxEntry(l.file); if (!l.on || e.Type != "LayerData" || e.Bundles.Count != 1 || !c.Holds(e.Bundles[0])) continue; if (!hosts.TryGetValue(e.Bundles[0], out var list)) hosts[e.Bundles[0]] = list = new List<int>(); list.Add(i); }
-        var shader = Am.GetEbxEntry(Donor.Shader); if (hosts.Count == 0 || shader == null) return new Info { why = "This map has no part that new objects could be added to." };
-        // On bare land the only example is in the scenery that was left out. The land keeps the shaders for it.
-        int scenery = scene.bare ? Am.GetBundleId("win32/" + c.level.Name.Substring(0, c.level.Name.LastIndexOf('/') + 1) + NewMaps.Scenery(c.level)) : -1;
-        foreach (var h in hosts.OrderByDescending(h => h.Value.Sum(i => count[i])).Take(6))
-        {
-            var found = new HashSet<EbxAssetEntry>();
-            foreach (var db in Am.EnumerateEbx("MeshVariationDatabase").Where(x => x.Bundles.Contains(scene.bare ? scenery : h.Key))) foreach (dynamic e in ((dynamic)Am.GetEbx(db, true).RootObject).Entries)
-            {
-                if (e.Materials.Count != 1 || (uint)e.VariationAssetNameHash != 0 || (Guid)e.Materials[0].SurfaceShaderGuid != shader.Guid || !Pictures(e.Materials[0])) continue;
-                EbxAssetEntry mesh = Game.Target(e.Mesh); if (mesh != null && mesh.Type == "RigidMeshAsset" && mesh.Bundles.Contains(scene.bare ? scenery : h.Key)) found.Add(mesh);
-            }
-            var donors = found.OrderBy(m => m.Name, StringComparer.Ordinal).Take(60).Select(Donor.From).Where(d => d != null).ToList(); if (scene.bare) donors.RemoveAll(d => { var need = Shaders.Of(d.Asset); return Shaders.On(c.level, need).Count != need.Count; }); if (donors.Count == 0) continue;
-            var best = donors.OrderBy(d => Math.Abs(d.Set.Lods.Count - 4)).ThenBy(d => d.Asset.Name, StringComparer.Ordinal).First();
-            var layers = h.Value.OrderByDescending(i => scene.layers[i].placed).ThenByDescending(i => count[i]).ToList();
-            return new Info { possible = true, donor = best.Asset.Name, bundle = Am.GetBundleEntry(h.Key).Name, layer = layers[0], layers = layers.OrderBy(i => i).ToList(), limits = new { models = MaxModels, placed = MaxPlaced } };
-        }
-        return new Info { why = "This map has no simple model that new ones could be based on." };
+        var best = Donor.Resolve(c.scene, c.level, false, null, out int bundleId, out _, out var layers);
+        if (best == null) return new Info { why = "This map has no simple model that new ones could be based on." };
+        return new Info { possible = true, donor = best.Asset.Name, bundle = Am.GetBundleEntry(bundleId).Name, layer = layers[0], layers = layers, limits = new { models = MaxModels, placed = MaxPlaced } };
     }
-
-    static bool Pictures(dynamic look) { int n = 0; foreach (dynamic p in look.TextureParameters) if ((string)p.ParameterName == "_BaseColor" || (string)p.ParameterName == "_Normal") n++; return n == 2; }
 
     sealed class Model { public string id, file, name, collision; public bool backdrop; public Dictionary<string, string> pictures = new Dictionary<string, string>(); }
     sealed class Placed { public string model; public float[] m; public int? layer; }
@@ -55,7 +35,14 @@ sealed class ModelsFeature : Feature
         if (e.placed.Count > MaxPlaced) throw new Exception($"There are {e.placed.Count} of your own objects on this map. The most that works is {MaxPlaced}.");
         var used = e.models.Where(m => e.placed.Any(p => p.model == m.id)).ToList(); if (used.Count > MaxModels) throw new Exception($"This map uses {used.Count} of your own models. The most that works is {MaxModels}.");
         if (used.Select(m => m.id).Distinct().Count() != used.Count || e.placed.Any(p => used.All(m => m.id != p.model))) throw new Exception("The list of your own models is damaged.");
-        int bundle = Am.GetBundleId(info.bundle); var donor = Donor.From(Am.GetEbxEntry(info.donor)); if (bundle < 0 || donor == null) throw new Exception("The game was updated since this map was opened. Load the map from the game again.");
+        int bundle = info.bundle != null ? Am.GetBundleId(info.bundle) : -1;
+        var donor = Donor.From(Am.GetEbxEntry(info.donor));
+        if (bundle < 0 || donor == null)
+        {
+            donor = Donor.Resolve(c.scene, Am.GetEbxEntry(c.scene.level), false, info.donor, out bundle, out _, out var resolvedLayers);
+            if (bundle < 0 || donor == null) throw new Exception("The game was updated since this map was opened. Load the map from the game again.");
+            info.bundle = Am.GetBundleEntry(bundle).Name; info.layer = resolvedLayers[0]; info.layers = resolvedLayers;
+        }
         var assets = new ModelAssets(c, donor, bundle); string home = "custom/" + Regex.Replace(c.scene.name.ToLower(), "[^a-z0-9]+", "_") + "/"; int done = 0;
         PointerRef? far = null; if (used.Any(m => m.backdrop)) { var group = Am.GetEbxEntry(Far) ?? throw new Exception("The game's settings for far scenery are missing."); var cargo = new Cargo(GameAssets.Loaded(Am.GetEbxEntry(c.scene.level), bundle)); cargo.Add(group); cargo.Load(c, bundle); far = ModelAssets.To(Am.GetEbx(group, true)); }
         foreach (var m in used)

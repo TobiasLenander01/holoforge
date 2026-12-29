@@ -102,3 +102,61 @@ Instead of fighting DICE's baked `TerrainStreamingTree` / `VisualTerrain` virtua
   - Trade-offs:
     - Native `TerrainDynamicDecal` (footprints/craters) and automatic `TerrainMeshScattering` only attach to `TerrainEntityData` (though foliage/rocks can still be placed via Holoforge's scatter tool as regular models).
     - Needs mesh chunking + per-chunk Havok collision generation from the heightfield grid (step 3 of the roadmap: *Collision that follows models* pairs directly with this).
+
+---
+
+## 6. Test 28: Three New Ideas and the Mesh Ground (played 2026-12-28)
+
+**Result: only the mesh ground is sharp.** The other four planets had the same blurry squares.
+
+| Planet | Seen in the game | Conclusion |
+|---|---|---|
+| `Dunes 1 Mesh` | Sharp, no flicker, no holes. Texture stretched in places, boxy shadows in a hollow | **Keep it.** Both faults are explained below |
+| `Dunes 2 Signal` | The ground never vanished | Commands inside a level don't reach the engine |
+| `Dunes 3 Fade` | Blurry squares | **H4 is ruled out** |
+| `Dunes 4 Repaint`, `Dunes 5 Settings` | Blurry squares | Says nothing about H1 to H3, because commands don't arrive |
+
+- **Stretched texture:** the game holds the edges of a prop's bump picture instead of repeating it ("UV0 Normal Clamp Mode", `All` by default). Texture positions now stay between 0 and 1 in every tile.
+- **Boxy shadows:** most likely the hidden native ground, which the game draws in coarse patches for shadows. The sun of a planet with mesh ground now ignores it.
+- Both fixes are checked in files only. Details: `terrain-fix-progress.md`, section 10.
+
+What follows was written before the test.
+
+**Why these ideas are new:** experiments 1 to 14 changed files of the terrain. None changed the engine's own settings for painting ground squares, and none changed the transparency of the big colour picture.
+
+| # | Idea | What supports it | Planet in test 28 |
+|---|---|---|---|
+| H1 | The memory for painted squares is full, so squares get less detail | Its size depends on graphics memory, not on the Terrain setting | `Dunes 5 Settings` |
+| H2 | The game takes squares for hidden and lowers their detail | `VisualTerrain` has its own reduction factors. Experiment 4 only changed those of the streaming tree | `Dunes 5 Settings` |
+| H3 | A square is painted before its pictures have loaded, and never again | Sharp and blurry squares side by side | `Dunes 4 Repaint` |
+| H4 | On Geonosis the colour picture lies over the ground at full strength | Its transparency is 0 only on the painted paths and 255 elsewhere, and tests 22 and 23 saw only the paths sharp. Takodana and Hoth are 0 nearly everywhere and still had blurry squares, so this can't be the only cause | `Dunes 3 Fade` (also in 4 and 5) |
+
+- **`Dunes 1 Mesh`** is the ground of static meshes from section 5, about 2.4 cm above the native one. The verifier passes it on Red Dunes, Green Valley, Frost Hills and Alderaan. On Alderaan it makes the mod 835 MB instead of 546 MB.
+- **`Dunes 2 Signal`** is the native ground as before. It vanishes for 4 seconds, 60, 100 and 140 seconds after the map starts. If it doesn't, commands inside a level don't arrive, and planets 4 and 5 say nothing about H1 to H3.
+- **How commands get into a level:** a delay that starts by itself triggers a console command object, both next to the terrain (`game/ModTool/EngineSettings.cs`). The game ships such objects on Geonosis, Takodana and Hoth.
+- **Play the planets in the order 1 to 5.** Settings can stay on until the game closes, so an earlier planet played later may look better than it is.
+- **Make it again:** `handoff-tools/terrain-variants.mjs`, then check it with `verify_terrain_mod.py` and `settings_check.py`.
+
+---
+
+## 7. Test 29: The Improved Mesh Ground (played 2026-12-29)
+
+**Result: sharp, but with seams between ground pieces on all three planets.** The user sees it as a temporary fix at best and wants the real terrain to work.
+
+- **Red Dunes:** the grain of the sand runs on across the line, but one side gets the same extra reddish light along its whole length. The game gives indirect light to each piece as a whole. This is a weakness of any ground made of separate models.
+- **Green Valley:** stripes on the flat ground and a fine grid on the hills, from the repeating picture. **Frost Hills:** smoother and greyer rectangles, not explained yet.
+- The verifier passed all of this. It can't see what the game adds, such as light.
+
+**Next: the terrain lab.** A Kyber plugin can read and change the engine's `VisualTerrain` settings while the game runs. Experiments 1 to 14 and test 28 never tested one of them. `handoff-tools/terrain-lab/` tries 35 changes in one game start and takes a picture of each. Details: `terrain-fix-progress.md`, section 13.
+
+**Run 1 (2026-12-29):** the settings act at once: switching the ground off made it vanish. Between two pictures from the same spot, the blurry ground got about 2.5 times sharper and stayed so, with the files unchanged. What did it is not known yet. Switching occluders off made no difference while standing still. The run stopped after 11 of 35 steps, so the lab was improved for a second run.
+
+**Run 2 (2026-12-29):** no result, because the lab waited for the player to walk farther. It was rebuilt so that nobody has to walk, and it can now be steered while the game runs. New suspect: the ground's source pictures are not loaded finely enough when a square is painted (`TextureStreaming`).
+
+**Run 3 (2026-12-29): the cause.** The game paints too few squares of ground at a time: 4 on High and Ultra "Texture Quality", 2 on Medium, 1 on Low. With `VisualTerrain.TextureRenderJobCount 32`, `TextureRenderJobsLaunchedPerFrameCountMax 32` and `MaxNonVisibleTextureUpdateCount 256`, the same ground at the same two places is sharp (1.7 and 1.4 times the detail), and it is blurry again when the values are put back. Waiting longer does not help, and none of the other settings that were tested changed more than 4%. Not known yet: which of the three does it, why a planet without scenery needs more, and how a mod can set them. Test 28 did not prove that commands in a map fail, because its signals could not have shown anything.
+
+**Run 4 (2026-12-29): one value is enough.** `VisualTerrain.TextureRenderJobCount 32` alone makes the native ground sharp (1.73 and 1.38 times the detail; 8 gives 1.34, 16 gives 1.56, 80 is no better than 32). The two other values do nothing by themselves. It was sharper at all six other places that were compared, and it has to stay on. The commands in the map did not arrive, because they were linked inside a layer: none of the game's 7630 layers has links of its own, they sit in the level that holds the layer. Test mod 31 does it like the game. The run ended with a crash that comes from a fault in Kyber's Lua cleanup, now worked around in the lab.
+
+**Run 5 (2026-12-29): the map still can not set the value.** Test mod 31 links its commands in the level, like the game's own maps, but none arrived. The console takes the same kind of command when it is sent through Kyber. Seven settings that could explain why 4 jobs are too few changed nothing. After the run the value 32 was set by hand through the console, with the game in the background, and the ground stayed blurry, unlike in run 4. The next run repeats the cure of run 4 as a control before anything else is concluded.
+
+**Run 6 (2026-12-29): two values, and the ground is repainted forever.** Correction of run 4: `TextureRenderJobCount 32` alone does nothing. It needs `TextureRenderJobsLaunchedPerFrameCountMax 32` as well (detail 17 without, 36 with both). The reason behind it: the game never stops painting, even when the player stands still, and throws finished squares away. When painting is stopped, the graphics card needs 4.7 instead of 8 to 10 ms per picture and the ground stays sharp. More than 20 settings do not stop it. Command objects in a map do nothing in the released game, so a map can not set the values by itself. The next question is whether untouched maps are repainted forever too. Details: `terrain-fix-progress.md`, section 20.

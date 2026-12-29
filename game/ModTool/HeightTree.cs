@@ -212,6 +212,22 @@ sealed partial class HeightTree
         int p = n.occluder, bad = 0; for (int k = 0; k < occluderDepth; k++) { int cells = 1 << k, cell = Inner / cells; for (int z = 0; z <= cells; z++) for (int x = 0; x <= cells; x++, p += 2) if (Get(p) > Sample(n, edge + x * cell, edge + z * cell) + 1) bad++; } return bad;
     }
 
+    // Sets tessellation detail to max (255) on patches overlapping covered regions so VisualTerrain underneath never simplifies above an overlay mesh.
+    public void MaximizeDetail(Func<float, float, bool> covered)
+    {
+        int border = (detailSide - patches) / 2;
+        foreach (var n in nodes)
+        {
+            if (n.data < 0 || n.detail <= 0) continue;
+            float pStep = (n.x1 - n.x0) / patches;
+            for (int z = 0; z < detailSide; z++) for (int x = 0; x < detailSide; x++)
+            {
+                float wx = n.x0 + (x - border + 0.5f) * pStep, wz = n.z0 + (z - border + 0.5f) * pStep;
+                if (covered(wx, wz)) d[n.detail + z * detailSide + x] = 255;
+            }
+        }
+    }
+
     // The ground at a point, or null where there is none.
     public float? Height(float x, float z)
     {

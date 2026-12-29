@@ -120,7 +120,7 @@ sealed class Cargo
     public readonly List<(AssetEntry from, AssetEntry to)> Links = new List<(AssetEntry, AssetEntry)>();
     public readonly Dictionary<EbxAssetEntry, object> Looks = new Dictionary<EbxAssetEntry, object>();       // model -> its row in the lists of model looks
     public Cargo(HashSet<int> loaded) { this.loaded = loaded; }
-    bool Here(AssetEntry e) => e.Bundles.Any(loaded.Contains);
+    bool Here(AssetEntry e) => e.Bundles.Concat(e.AddedBundles).Any(loaded.Contains);
 
     public void Add(EbxAssetEntry e)
     {

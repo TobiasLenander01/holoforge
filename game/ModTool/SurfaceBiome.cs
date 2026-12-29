@@ -35,32 +35,58 @@ static class SurfaceBiome
         var origVe = Am.GetEbxEntry(origVePath);
         if (cloudyEntry == null || origVe == null) return;
 
-        int cloudyBundle = cloudyEntry.Bundles[0];
-        string tag = string.IsNullOrWhiteSpace(c.scene.name) ? "Bare" : c.scene.name;
-        string veName = $"Custom/Levels/{tag}/Lighting/VE_Cloudy_Clear";
-        for (int n = 2; Am.GetEbxEntry(veName) != null; n++) veName = $"Custom/Levels/{tag}/Lighting/VE_Cloudy_Clear_{n}";
-
-        var ve = ModelAssets.Copy(origVe, veName);
-        var sun = ve.Objects.FirstOrDefault(x => x.GetType().Name == "OutdoorLightComponentData");
-        if (sun != null) LightFeature.SetRaw(sun, "CloudShadowEnable", 0f);
-        ve.Update();
-        Am.AddEbx(veName, ve, cloudyBundle);
-        c.AddedEbx(veName);
-        c.ClonedVe[origVePath] = veName;
-
-        var cloudy = c.Open(cloudyPath);
-        int idx = -1, changed = 0;
-        foreach (dynamic o in cloudy.Objects)
-        {
-            idx++;
-            if (o.GetType().Name != "VisualEnvironmentReferenceObjectData") continue;
-            PointerRef bp = o.Blueprint;
-            if (bp.Type != PointerRefType.External || bp.External.FileGuid != origVe.Guid) continue;
-            o.Blueprint = ModelAssets.To(ve);
-            cloudy.AddDependency(ve.FileGuid);
-            c.Allow(cloudyPath, idx + ".Blueprint");
-            changed++;
-        }
+        int changed = OwnSky(c, origVe, new[] { cloudyEntry }, "VE_Cloudy_Clear", sun => LightFeature.SetRaw(sun, "CloudShadowEnable", 0f));
         if (changed > 0) c.Note("canopy cloud shadows off");
+    }
+
+    // Some skies are shared between maps. A planet with ground of meshes changes its suns (LightFeature.NoGroundShadows), so it gets its own copy of each of those,
+    // and the original map stays as it is. Skies in the folder of the level get a copy anyway (NewMap.Move.cs).
+    public static void OwnSuns(ExportContext c, string home, IEnumerable<string> skies)
+    {
+        string tail = home.Substring(Math.Max(0, home.IndexOf("levels/")));
+        foreach (string name in skies.Where(n => !c.ClonedVe.ContainsKey(n)).ToList())
+        {
+            var sky = Am.GetEbxEntry(name); if (sky == null || sky.Name.ToLower().StartsWith(home)) continue;
+            if (sky.Name.ToLower().Contains(tail) && sky.Bundles.All(b => Am.GetBundleEntry(b).Name.StartsWith("win32/" + home, StringComparison.OrdinalIgnoreCase))) continue;
+            if (!LightFeature.GroundShadows(Am.GetEbx(sky, true))) continue;
+            var users = Am.EnumerateEbx().Where(e => !e.IsAdded && e.Name.ToLower().StartsWith(home) && e.EnumerateDependencies().Contains(sky.Guid)).ToArray();
+            if (users.Length > 0) OwnSky(c, sky, users, sky.Name.Split('/').Last(), null);
+        }
+    }
+
+    // Copies a sky for this planet and lets the given parts of the level use the copy. Returns how many places use it now.
+    static int OwnSky(ExportContext c, EbxAssetEntry sky, EbxAssetEntry[] users, string name, Action<object> change)
+    {
+        string tag = string.IsNullOrWhiteSpace(c.scene.name) ? "Bare" : c.scene.name;
+        string first = $"Custom/Levels/{tag}/Lighting/{name}", veName = first;
+        for (int n = 2; Am.GetEbxEntry(veName) != null; n++) veName = $"{first}_{n}";
+
+        var ve = ModelAssets.Copy(sky, veName);
+        var sun = ve.Objects.FirstOrDefault(x => x.GetType().Name == "OutdoorLightComponentData");
+        if (sun != null) change?.Invoke(sun);
+        ve.Update();
+        Am.AddEbx(veName, ve, users.SelectMany(u => u.Bundles).Distinct().ToArray());
+        c.AddedEbx(veName);
+        c.ClonedVe[sky.Name] = veName;
+
+        int changed = 0;
+        foreach (var user in users)
+        {
+            var part = c.Open(user.Name);
+            int idx = -1, here = 0;
+            foreach (dynamic o in part.Objects)
+            {
+                idx++;
+                if (o.GetType().Name != "VisualEnvironmentReferenceObjectData") continue;
+                PointerRef bp = o.Blueprint;
+                if (bp.Type != PointerRefType.External || bp.External.FileGuid != sky.Guid) continue;
+                o.Blueprint = ModelAssets.To(ve);
+                c.Allow(user.Name, idx + ".Blueprint");
+                here++;
+            }
+            if (here > 0) part.AddDependency(ve.FileGuid);
+            changed += here;
+        }
+        return changed;
     }
 }

@@ -46,17 +46,23 @@ sealed class GroundFeature : Feature
         var was = Game.ReadAll(Am.GetRes(res)); if (c.scene.bare && !c.Skip("land")) { var land = new HeightTree(was); land.Close(); land.Even(); } // as the editor showed it
         var tree = new HeightTree((byte[])was.Clone()); int clipped = c.Skip("land") ? 0 : tree.Apply(change); if (!c.Skip("land") && was.SequenceEqual(tree.d)) return;
         if (!c.Skip("land")) Check(new HeightTree(was), new HeightTree(tree.d), change);
-        if (!c.Skip("land")) c.Res(res.Name, c.scene.bare && !c.Skip("paint") ? Repaint(c, res.Name, tree, change, edits["paint"] as JObject) : tree.d);
+        byte[] treeBytes = tree.d;
+        PaintPlan paintPlan = null;
+        if (Painted(c, edits["paint"] as JObject)) paintPlan = Plan(c, res.Name, edits["paint"] as JObject);
+        var meshBounds = c.scene.bare && !c.Skip("land") && !c.Skip("mesh") ? GroundMesh.ComputeCoverage(c, tree, change) : null; // maps of the game keep their painted ground, which is sharp there
+        if (meshBounds != null) tree.MaximizeDetail(meshBounds.Contains);
+        if (!c.Skip("land")) { treeBytes = c.scene.bare && !c.Skip("paint") ? Repaint(c, res.Name, tree, change, edits["paint"] as JObject) : tree.d; c.Res(res.Name, treeBytes); }
         var cover = GroundCover.Open(c); if (cover != null && !c.Skip("land")) { bool covChanged = c.scene.bare ? cover.HideOld() : cover.Follow(change); if (covChanged) c.Res(cover.resource, cover.d); }
         c.Note("ground reshaped" + (clipped > 0 ? $" (some places reached the {(change.tiles.Values.Any(t => t.Any(v => v < 0)) ? "lowest or " : "")}highest ground this map allows)" : ""));
-        var foot = new Footing(c.scene, c.folder, new HeightTree(was), new HeightTree(c.Skip("land") ? was : tree.d), c.Placed); if (!c.Skip("routes")) Routes(c, home, foot); var things = new GroundFollow(c, foot); things.Run(); if (c.scene.bare && !c.Skip("room")) Room(c, home); if (Painted(c, edits["paint"] as JObject)) Plants(c, home, edits["paint"] as JObject);
+        var foot = new Footing(c.scene, c.folder, new HeightTree(was), new HeightTree(c.Skip("land") ? was : treeBytes), c.Placed); if (!c.Skip("routes")) Routes(c, home, foot); var things = new GroundFollow(c, foot); things.Run(); if (c.scene.bare && !c.Skip("room")) Room(c, home); if (paintPlan != null) Plants(c, home, edits["paint"] as JObject);
         if (c.scene.bare) { SurfaceBiome.DisableTerrainOccluder(c, home); SurfaceBiome.ClearCloudShadows(c, home); }
+        if (meshBounds != null) { GroundMesh.Build(c, home, new HeightTree(treeBytes), change, paintPlan, edits["paint"] as JObject, meshBounds); c.MeshGround = true; if (!c.Skip("groundshadow")) SurfaceBiome.OwnSuns(c, home, LightFeature.Skies(c)); }
         if (c.Skip("hidden")) { var head = c.Changed(res.Name); if (head != null) { foreach (int at in new[] { 5, 9 }) { float f = BitConverter.ToSingle(head, at); if (f != (at == 5 ? 2 : 5)) throw new Exception("The head of the ground is not the known one."); BitConverter.GetBytes(1f).CopyTo(head, at); } } } // ground that the game takes for hidden is painted as finely as the rest
         if (things.spawns > 0) c.Note($"{things.spawns} spawn point{(things.spawns == 1 ? "" : "s")} moved with the ground"); if (things.posts > 0) c.Note($"{things.posts} command post{(things.posts == 1 ? "" : "s")} and goals moved with the ground"); if (things.old > 0) c.Note($"{things.old} unseen leftovers of the old buildings removed"); if (things.others > 0) c.Note($"{things.others} areas, effects and other things without a model moved with the ground");
     }
 
     // Maps whose bottom layer is a picture for hills far away, and the layer that shows crisp grass up close.
-    static readonly Dictionary<string, int> Near = new Dictionary<string, int> { ["takodana_01"] = 11 };
+    internal static readonly Dictionary<string, int> Near = new Dictionary<string, int> { ["takodana_01"] = 11 };
 
     // What a painted ground is made of: the layer below everything, those of the two channels (snow, rock), and their colours in the big colour picture.
     // Kashyyyk_02: 2 is near grass with tufts, 5 sand with waves (its pictures are replaced by snow ones), 16 cliffs seen from far away.
@@ -129,7 +135,7 @@ sealed class GroundFeature : Feature
             GroundPaint.CheckFull(tree.d, full.file, tree.End, near);
             int cAt = new GroundPaint(full.file, tree.End).End;
             var soft = (byte[])full.file.Clone();
-            try { var tone = new GroundColour(soft, cAt); tone.Soften(land); GroundColour.Check(full.file, soft, cAt, land); }
+            try { var tone = new GroundColour(soft, cAt); tone.Soften(land, c.Fade); GroundColour.Check(full.file, soft, cAt, land, c.Fade); }
             catch (Exception e) when (!(e is OutOfMemoryException)) { c.Note("the ground keeps its old colours: " + e.Message); return full.file; }
             c.Note(near > 0 ? "uniform grass painted across the whole map" : "uniform ground painted across the whole map");
             return soft;
@@ -140,7 +146,7 @@ sealed class GroundFeature : Feature
         var clean = paint.Clear(land, known, 0); byte[] file = clean == null ? tree.d : clean.file;
         if (clean == null) c.Note("the ground keeps its old paint, because this map can't show its bottom layer alone"); else GroundPaint.Check(tree.d, file, tree.End, land, known, 0);
         int colours = new GroundPaint(file, tree.End).End; var toned = (byte[])file.Clone(); GroundColour tone2; try { tone2 = new GroundColour(toned, colours); } catch (Exception e) when (!(e is OutOfMemoryException)) { c.Note("the ground keeps its old colours: " + e.Message); return file; }
-        tone2.Soften(land); GroundColour.Check(file, toned, colours, land); if (clean != null) c.Note("old paint removed from the new land" + (clean.kept > 0 ? $" ({Math.Max(1, (int)Math.Round(100.0 * clean.kept / (clean.kept + clean.cleared)))}% of it had to stay, mostly at the edge)" : "")); return toned;
+        tone2.Soften(land, c.Fade); GroundColour.Check(file, toned, colours, land, c.Fade); if (clean != null) c.Note("old paint removed from the new land" + (clean.kept > 0 ? $" ({Math.Max(1, (int)Math.Round(100.0 * clean.kept / (clean.kept + clean.cleared)))}% of it had to stay, mostly at the edge)" : "")); return toned;
     }
 
     // The ways computer players walk and drive. A file can only be replaced by one of the same size, which it is, because just heights change.
